@@ -265,3 +265,14 @@ Analytics_StructHasTwoWidths(struct):-
   Struct_WordWidth(struct, width1),
   Struct_WordWidth(struct, width2),
   width1 != width2.
+/**
+  Pairs of memory address variables that have more than one numeric difference.
+  `MemoryAddressVarsNumDiff` is expected to be functional on (var1, var2).
+*/
+.decl Analytics_NonFunctionalMemoryAddressVarsNumDiff(var1: Variable, var2: Variable)
+.output Analytics_NonFunctionalMemoryAddressVarsNumDiff
+
+Analytics_NonFunctionalMemoryAddressVarsNumDiff(var1, var2):-
+  MemoryAddressVarsNumDiff(var1, var2, numDiff1),
+  MemoryAddressVarsNumDiff(var1, var2, numDiff2),
+  numDiff1 != numDiff2.
