@@ -125,7 +125,7 @@ CALLWithNoPossibleSigHash(call):-
 
 .decl MLOADMSTORESameAddrVar(store: Statement, load: Statement)
 MLOADMSTORESameAddrVar(store, load) :-
-  MSTORE(store, var, _),
+  (MSTORE(store, var, _); StatementWritesMemory_StartVar(store, _, var)),
   MLOAD(load, var, _).
 
 .decl NonUniqueMLOADMSTOREForAddrVar(store: Statement, load: Statement)

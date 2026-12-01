@@ -133,6 +133,30 @@ StatementUsesMemoryOfNonComputableLength(stmt, kind, lenvar):-
   StatementUsesMemory_LengthVar(stmt, kind, lenvar),
   !Variable_Value(lenvar, _).
 
+/**
+  Memory-writing-related relations
+**/
+
+/**
+  The start address of the memory region written by each memory-writing statement.
+  For calls this is the start of the return data buffer.
+*/
+.decl StatementWritesMemory_StartVar(stmt:Statement, kind:symbol, var:Variable)
+DEBUG_OUTPUT(StatementWritesMemory_StartVar)
+
+StatementWritesMemory_StartVar(stmt, kind, startVar):-
+  (MSTORE(stmt, startVar, _), kind = "MSTORE");
+  (MSTORE8(stmt, startVar, _), kind = "MSTORE8");
+  (CALLDATACOPY(stmt, startVar, _, _), kind = "CALLDATACOPY");
+  (Statement_Opcode(stmt, "CODECOPY"), Statement_Uses(stmt, startVar, 0), kind = "CODECOPY");
+  (EXTCODECOPY(stmt, _, startVar, _, _), kind = "EXTCODECOPY");
+  (RETURNDATACOPY(stmt, startVar, _, _), kind = "RETURNDATACOPY");
+  (MCOPY(stmt, startVar, _, _), kind = "MCOPY");
+  (STATICCALL(stmt, _, _, _, _, startVar, _, _), kind = "STATICCALL");
+  (DELEGATECALL(stmt, _, _, _, _, startVar, _, _), kind = "DELEGATECALL");
+  (CALL(stmt, _, _, _, _, _, startVar, _, _), kind = "CALL");
+  (CALLCODE(stmt, _, _, _, _, _, startVar, _, _), kind = "CALLCODE").
+
 // Contains all statements that write memory of a length we can compute
 .decl StatementWritesMemoryOfConstantLength(stmt:Statement, addrVar:Variable, length:number)
 DEBUG_OUTPUT(StatementWritesMemoryOfConstantLength)
