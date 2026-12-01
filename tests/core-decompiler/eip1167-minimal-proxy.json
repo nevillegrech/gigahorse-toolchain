@@ -1,0 +1,6 @@
+{
+    "client_path": null,
+    "gigahorse_args": [],
+    "expected_analytics": [["Analytics_PublicFunction", 1, 0], ["Analytics_JumpToMany", 0, 0],
+    ["Analytics_UnreachableBlock", 0, 0], ["Analytics_MissingJumpTargetAnyCtx", 0, 0]]
+}
