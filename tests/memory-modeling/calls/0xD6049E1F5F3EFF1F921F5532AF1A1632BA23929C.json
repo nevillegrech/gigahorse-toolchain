@@ -2,5 +2,5 @@
     "client_path": "clients/analytics_client.dl",
     "gigahorse_args": ["--disable_scalable_fallback"],
     "expected_analytics": [["Analytics_CallToSignature", 4, 0],
-    ["Analytics_NonFunctionalMemoryAddressVarsNumDiff", 68, 0]]
+    ["Analytics_NonFunctionalMemoryAddressVarsNumDiff", 0, 0]]
 }
