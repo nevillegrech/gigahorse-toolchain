@@ -757,11 +757,56 @@ IsStackIndexLessThan(n, maximum) :- n = range(0, maximum, 1).
   //   Variable_Value(zeroVar, "0x0"),
   //   Statement_Defines(stmt, selector).
 
-  FunctionSelectorVariable(selector):-
+  /**
+    Variable holding the first calldata word (`CALLDATALOAD(0)`), whose 4 high-order bytes are the selector.
+  */
+  .decl CallDataWordZeroVariable(variable: Variable)
+
+  CallDataWordZeroVariable(variable):-
     CALLDATALOAD(stmt),
     Statement_Uses_Local(stmt, zeroVar, 0),
     Variable_Value(zeroVar, "0x0"),
-    Statement_Defines(stmt, variable),
+    Statement_Defines(stmt, variable).
+
+  /**
+    via-IR code (at low optimizer runs) can spill the zero offset to memory and read it back
+    in the same block: `PUSH 0; PUSH A; MSTORE; PUSH A; MLOAD; CALLDATALOAD`
+  */
+  CallDataWordZeroVariable(variable):-
+    CALLDATALOAD(stmt),
+    Statement_Uses_Local(stmt, offsetVar, 0),
+    Statement_Defines(mload, offsetVar),
+    MLOAD(mload),
+    Statement_Uses_Local(mload, addrVar, 0),
+    Variable_Value(addrVar, addr),
+    MemoryZeroAtStatement(mload, addr),
+    Statement_Defines(stmt, variable).
+
+  // Memory word at constant address `addr` is known to hold 0 right before `stmt` (block-local)
+  .decl MemoryZeroAtStatement(stmt: Statement, addr: Value)
+
+  MemoryZeroAtStatement(next, addr):-
+    MSTORE(mstore),
+    Statement_Uses_Local(mstore, addrVar, 0),
+    Variable_Value(addrVar, addr),
+    Statement_Uses_Local(mstore, zeroVar, 1),
+    Variable_Value(zeroVar, "0x0"),
+    NextStmtInBlock(mstore, next).
+
+  MemoryZeroAtStatement(next, addr):-
+    MemoryZeroAtStatement(stmt, addr),
+    !MayWriteMemory(stmt),
+    NextStmtInBlock(stmt, next).
+
+  .decl MayWriteMemory(stmt: Statement)
+  MayWriteMemory(stmt):-
+    Statement_Opcode(stmt, op),
+    (op = "MSTORE"; op = "MSTORE8"; op = "MCOPY"; op = "CALLDATACOPY"; op = "CODECOPY";
+     op = "EXTCODECOPY"; op = "RETURNDATACOPY"; op = "CALL"; op = "CALLCODE";
+     op = "DELEGATECALL"; op = "STATICCALL").
+
+  FunctionSelectorVariable(selector):-
+    CallDataWordZeroVariable(variable),
     Statement_Uses_Local(shift, variable, 1),
     Statement_Uses_Local(shift, shiftConst, 0),
     Variable_Value(shiftConst, "0xe0"),
@@ -769,10 +814,7 @@ IsStackIndexLessThan(n, maximum) :- n = range(0, maximum, 1).
     Statement_Defines(shift, selector).
 
   FunctionSelectorVariable(selector):-
-    CALLDATALOAD(stmt),
-    Statement_Uses_Local(stmt, zeroVar, 0),
-    Variable_Value(zeroVar, "0x0"),
-    Statement_Defines(stmt, variable),
+    CallDataWordZeroVariable(variable),
     Statement_Uses_Local(shift, variable, 0),
     Statement_Uses_Local(shift, shiftConst, 1),
     Variable_Value(shiftConst, "0x100000000000000000000000000000000000000000000000000000000"),
