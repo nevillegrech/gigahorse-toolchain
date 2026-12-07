@@ -270,6 +270,22 @@
     BlockInputContents(_, block, selectorStackIndex, selectorVariable),
     FunctionSelectorVariable(selectorVariable).
 
+  /**
+    The selector shift happens in a different block than the `CALLDATALOAD(0)`.
+    Unoptimized via-IR code passes the calldata word to a `shift_right_224_unsigned` helper:
+    `PUSH ret; PUSH0; CALLDATALOAD; PUSH helper; JUMP` ... `helper: JUMPDEST; PUSH1 0xe0; SHR; SWAP1; JUMP`
+  */
+  FunctionSelectorVariable(selector):-
+    SHR(shift),
+    Statement_Uses_Local(shift, shiftConst, 0),
+    Variable_Value(shiftConst, "0xe0"),
+    Statement_Uses_Local(shift, wordIndex, 1),
+    CheckIsStackIndex(wordIndex),
+    Statement_Block(shift, block),
+    BlockInputContents(_, block, as(wordIndex, StackIndex), word),
+    CallDataWordZeroVariable(word),
+    Statement_Defines(shift, selector).
+
 
   .decl ImpreciseBlockInputContentsIndex(ctx: sens.Context, block: Block, index: StackIndex)
   DEBUG_OUTPUT(ImpreciseBlockInputContentsIndex)
@@ -325,7 +341,7 @@
 
   .decl VariableToModel(var: Variable)
   VariableToModel(var):-
-    VariableContainsJumpTarget(var); FunctionSelectorVariable(var).
+    VariableContainsJumpTarget(var); FunctionSelectorVariable(var); CallDataWordZeroVariable(var).
 
   .decl BlockOutputContentsJumpTarget(context:sens.Context, block:Block, index:StackIndex, var:Variable)
   BlockOutputContentsJumpTarget(context, block, index, var):-

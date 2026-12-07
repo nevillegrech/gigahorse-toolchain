@@ -917,11 +917,101 @@ NotCycleEntryLocalBlockEdge(from, to) :-
    LocalBlockEdge(from, to),
    !PotentialCycleEntry(to).
 
+/**
+  Join points that need to be recorded in the paths of PossibleFunctionalBlockPopAndStackDelta.
+  Recording every join point (PotentialCycleEntry) makes the number of paths exponential
+  in the number of if-without-else diamonds, both in acyclic code (e.g. 32x unrolled loops)
+  and inside loop bodies, running out of memory (50GB) on otherwise small contracts.
+
+  A join point does not need to be recorded if every cycle through it passes through a
+  recorded loop header that dominates it: such a header is already in the path whenever the
+  join point is reached, so the join point can never be revisited. All other join points on
+  cycles (including those in irreducible regions) are recorded, which keeps the set of
+  explored paths identical to recording every join point.
+*/
+.decl PotentialCycleEntryReaches(entry: IRBlock, block: IRBlock)
+
+PotentialCycleEntryReaches(entry, to) :-
+   PotentialCycleEntry(entry),
+   LocalBlockEdge(entry, to).
+
+PotentialCycleEntryReaches(entry, to) :-
+   PotentialCycleEntryReaches(entry, mid),
+   LocalBlockEdge(mid, to).
+
+// Join points that lie on a cycle
+.decl CandidateLoopHeader(block: IRBlock)
+CandidateLoopHeader(block) :-
+   PotentialCycleEntryReaches(block, block).
+
+// `block` is reachable from the entry of `header`'s function without passing through `header`
+.decl ReachableAvoidingCandidateLoopHeader(header: IRBlock, block: IRBlock)
+
+ReachableAvoidingCandidateLoopHeader(header, entry) :-
+   CandidateLoopHeader(header),
+   IRInFunction(header, func),
+   IRFunctionEntry(func),
+   entry = func,
+   entry != header.
+
+ReachableAvoidingCandidateLoopHeader(header, to) :-
+   ReachableAvoidingCandidateLoopHeader(header, from),
+   LocalBlockEdge(from, to),
+   to != header.
+
+// Target of a back edge: `header` dominates the edge's source
+.decl LoopHeader(block: IRBlock)
+LoopHeader(header) :-
+   CandidateLoopHeader(header),
+   LocalBlockEdge(backEdgeSource, header),
+   PotentialCycleEntryReaches(header, backEdgeSource),
+   !ReachableAvoidingCandidateLoopHeader(header, backEdgeSource).
+
+// `header` is a loop header that dominates the (different) join point `block`
+.decl DominatingLoopHeader(header: IRBlock, block: IRBlock)
+DominatingLoopHeader(header, block) :-
+   LoopHeader(header),
+   CandidateLoopHeader(block),
+   header != block,
+   IRInFunction(header, func),
+   IRInFunction(block, func),
+   !ReachableAvoidingCandidateLoopHeader(header, block).
+
+// `block` reaches `to` without passing through a loop header that dominates `block`
+.decl ReachesAvoidingDominatingLoopHeaders(block: IRBlock, to: IRBlock)
+
+ReachesAvoidingDominatingLoopHeaders(block, to) :-
+   CandidateLoopHeader(block),
+   LocalBlockEdge(block, to),
+   !DominatingLoopHeader(to, block).
+
+ReachesAvoidingDominatingLoopHeaders(block, to) :-
+   ReachesAvoidingDominatingLoopHeaders(block, mid),
+   LocalBlockEdge(mid, to),
+   !DominatingLoopHeader(to, block).
+
+.decl RecordedCycleEntry(block: IRBlock)
+RecordedCycleEntry(block) :- LoopHeader(block).
+RecordedCycleEntry(block) :- ReachesAvoidingDominatingLoopHeaders(block, block).
+
+.decl LoopCycleEntryLocalBlockEdge(from: IRBlock, to: IRBlock)
+LoopCycleEntryLocalBlockEdge(from, to) :-
+   PotentialCycleEntryLocalBlockEdge(from, to),
+   RecordedCycleEntry(to).
+
+.decl NotLoopCycleEntryLocalBlockEdge(from: IRBlock, to: IRBlock)
+NotLoopCycleEntryLocalBlockEdge(from, to) :-
+   NotCycleEntryLocalBlockEdge(from, to).
+
+NotLoopCycleEntryLocalBlockEdge(from, to) :-
+   PotentialCycleEntryLocalBlockEdge(from, to),
+   !RecordedCycleEntry(to).
+
 
 PossibleFunctionalBlockPopAndStackDelta(func, to, newPath, newPopDelta, newStackDelta) :-
   PossibleFunctionalBlockPopAndStackDelta(func, from, prevPath, prevPopDelta, prevStackDelta),
-  ((PotentialCycleEntryLocalBlockEdge(from, to), newPath = as(@add_set(prevPath, to), Path), newPath != prevPath) ;
-    (NotCycleEntryLocalBlockEdge(from, to), newPath = prevPath)),
+  ((LoopCycleEntryLocalBlockEdge(from, to), newPath = as(@add_set(prevPath, to), Path), newPath != prevPath) ;
+    (NotLoopCycleEntryLocalBlockEdge(from, to), newPath = prevPath)),
   FunctionalBlockPopAndStackDelta(from, popDelta, stackDelta),
   newStackDelta = stackDelta + prevStackDelta,
   newPopDelta = max(popDelta - prevStackDelta, prevPopDelta),
