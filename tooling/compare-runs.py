@@ -53,6 +53,7 @@ mem_analytics = {
     "Analytics_EventSignature": "completeness",
     "Analytics_PublicFunctionArg": "completeness",
     "Analytics_PublicFunctionArrayArg": "completeness",
+    "Analytics_NonFunctionalMemoryAddressVarsNumDiff": "imprecision",
 }
 
 storage_analytics = {
