@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+#
+# Build a Gigahorse Docker image from the repository at a specific commit.
+#
+# The commit (and the souffle-addon submodule commit it pins) is exported from the local
+# git repositories into a temporary directory, which is then used as the build context for
+# the generic docker/snapshot/Dockerfile taken from the *current* checkout. Uncommitted
+# changes in the working tree are therefore never included.
+#
+# Works with Docker or Podman. The engine is taken from --engine, else $CONTAINER_ENGINE,
+# else docker if installed, else podman.
+#
+# Usage: bin/build_docker_at_commit [options] <commit-ish> [-- extra build args]
+#
+# Options:
+#   -e, --engine ENGINE    Container engine: docker or podman
+#   -t, --tag TAG          Image tag (default: gigahorse:<short-hash>)
+#   -b, --base-image IMG   Base image with Souffle (default: souffle24 deps image)
+#   -f, --dockerfile PATH  Dockerfile to use (default: docker/snapshot/Dockerfile)
+#   -p, --platform PLAT    Target platform, e.g. linux/amd64
+#   -k, --keep-context     Keep the exported build context and print its path
+#   -h, --help             Show this help
+
+set -euo pipefail
+
+GIGAHORSE_ROOT="$(dirname "$(dirname "$(readlink -fm "$0")")")"
+
+usage() {
+    sed -n '3,/^$/s/^# \{0,1\}//p' "$0"
+}
+
+die() {
+    echo "error: $*" >&2
+    exit 1
+}
+
+tag=""
+base_image=""
+dockerfile="$GIGAHORSE_ROOT/docker/snapshot/Dockerfile"
+platform=""
+engine="${CONTAINER_ENGINE:-}"
+keep_context=0
+ref=""
+extra_args=()
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -e|--engine)       engine="${2:?missing value for $1}"; shift 2 ;;
+        -t|--tag)          tag="${2:?missing value for $1}"; shift 2 ;;
+        -b|--base-image)   base_image="${2:?missing value for $1}"; shift 2 ;;
+        -f|--dockerfile)   dockerfile="$(readlink -fm "${2:?missing value for $1}")"; shift 2 ;;
+        -p|--platform)     platform="${2:?missing value for $1}"; shift 2 ;;
+        -k|--keep-context) keep_context=1; shift ;;
+        -h|--help)         usage; exit 0 ;;
+        --)                shift; extra_args=("$@"); break ;;
+        -*)                die "unknown option: $1 (see --help)" ;;
+        *)
+            [[ -z "$ref" ]] || die "only one commit may be given"
+            ref="$1"; shift ;;
+    esac
+done
+
+[[ -n "$ref" ]] || { usage >&2; exit 1; }
+[[ -f "$dockerfile" ]] || die "Dockerfile not found: $dockerfile"
+if [[ -z "$engine" ]]; then
+    for candidate in docker podman; do
+        if command -v "$candidate" >/dev/null; then engine="$candidate"; break; fi
+    done
+    [[ -n "$engine" ]] || die "neither docker nor podman is installed"
+fi
+command -v "$engine" >/dev/null || die "container engine '$engine' is not installed"
+
+cd "$GIGAHORSE_ROOT"
+
+commit="$(git rev-parse --verify --quiet "${ref}^{commit}")" \
+    || die "cannot resolve '$ref' to a commit (try 'git fetch' first)"
+short="$(git rev-parse --short "$commit")"
+tag="${tag:-gigahorse:$short}"
+
+context="$(mktemp -d "${TMPDIR:-/tmp}/gigahorse-docker-$short.XXXXXX")"
+if [[ $keep_context -eq 0 ]]; then
+    trap 'rm -rf "$context"' EXIT
+fi
+
+echo ">> Exporting $commit ($ref) to $context"
+git archive --format=tar "$commit" | tar -x -C "$context"
+
+# Export the souffle-addon submodule at the commit pinned by the target revision.
+sub_commit="$(git ls-tree "$commit" souffle-addon | awk '$2 == "commit" { print $3 }')"
+if [[ -n "$sub_commit" ]]; then
+    sub_repo="$GIGAHORSE_ROOT/souffle-addon"
+    git -C "$sub_repo" rev-parse --git-dir >/dev/null 2>&1 \
+        || die "souffle-addon submodule is not initialised (run 'git submodule update --init')"
+    if ! git -C "$sub_repo" cat-file -e "${sub_commit}^{commit}" 2>/dev/null; then
+        echo ">> souffle-addon commit $sub_commit not available locally, fetching"
+        git -C "$sub_repo" fetch --quiet origin "$sub_commit" \
+            || die "could not fetch souffle-addon commit $sub_commit"
+    fi
+    echo ">> Exporting souffle-addon at $sub_commit"
+    mkdir -p "$context/souffle-addon"
+    git -C "$sub_repo" archive --format=tar "$sub_commit" | tar -x -C "$context/souffle-addon"
+else
+    echo ">> warning: $short does not pin a souffle-addon submodule" >&2
+fi
+
+build_args=(
+    -f "$dockerfile"
+    -t "$tag"
+    --build-arg "GIGAHORSE_COMMIT=$commit"
+    --build-arg "GIGAHORSE_REF=$ref"
+)
+[[ -n "$base_image" ]] && build_args+=(--build-arg "BASE_IMAGE=$base_image")
+[[ -n "$platform" ]] && build_args+=(--platform "$platform")
+
+echo ">> Building $tag with $engine"
+"$engine" build "${build_args[@]}" "${extra_args[@]}" "$context"
+
+[[ $keep_context -eq 1 ]] && echo ">> Build context kept at $context"
+echo ">> Built $tag from $commit"

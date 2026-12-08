@@ -1,0 +1,345 @@
+#!/usr/bin/env bash
+#
+# Evaluate two commits of Gigahorse against one or more datasets, in full isolation, and
+# compare the results.
+#
+# Each commit runs from its own image (built with bin/build_docker_at_commit if needed), in a
+# fresh container with no network, a read-only root filesystem and read-only dataset mounts.
+# Every path gigahorse.py writes to (results file, working dir) is overridden to point into
+# a per-commit, per-dataset directory of the workspace. The Souffle compilation cache is
+# shared across datasets but keyed by commit and image ID, so nothing is ever shared
+# between the two commits. Runs are sequential (base then candidate) so timings stay
+# comparable. Finally tooling/compare-runs.py from the *current* checkout compares the runs.
+#
+# Usage: bin/compare_commits [options] <base> <cand> <dataset-dir>... [-- gigahorse.py args]
+#
+# Options:
+#   -w, --workspace DIR      Workspace root (required)
+#   -e, --engine ENGINE      Container engine: docker or podman
+#   -j, --jobs N             Number of parallel jobs for gigahorse.py
+#   -T, --timeout SECS       Per-contract timeout for gigahorse.py
+#   -C, --client LIST        Clients to run (paths relative to each commit's own checkout)
+#       --compare-args ARGS  Flags for compare-runs.py (default: "-d")
+#       --rebuild            Rebuild both images even if they already exist
+#       --force              Delete and redo existing run directories
+#       --allow-same         Allow base and candidate to be the same commit
+#       --fresh-cache        Use a private, empty compilation cache for every run
+#   -h, --help               Show this help
+#
+# Workspace layout:
+#   <ws>/.cache/<short>-<image-id>/       compilation cache, one per commit image
+#   <ws>/<dataset>/base-<short>/{base-<short>.json,work/,run.log,run.env}
+#   <ws>/<dataset>/cand-<short>/{cand-<short>.json,work/,run.log,run.env}
+#   <ws>/<dataset>/comparison.txt
+
+set -euo pipefail
+
+GIGAHORSE_ROOT="$(dirname "$(dirname "$(readlink -fm "$0")")")"
+CONTAINER_ROOT="/opt/gigahorse/gigahorse-toolchain"
+
+usage() {
+    sed -n '3,/^$/s/^# \{0,1\}//p' "$0"
+}
+
+die() {
+    echo "error: $*" >&2
+    exit 1
+}
+
+workspace=""
+engine="${CONTAINER_ENGINE:-}"
+jobs=""
+timeout=""
+client=""
+compare_args="-d"
+rebuild=0
+force=0
+allow_same=0
+fresh_cache=0
+positional=()
+passthrough=()
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -w|--workspace)  workspace="${2:?missing value for $1}"; shift 2 ;;
+        -e|--engine)     engine="${2:?missing value for $1}"; shift 2 ;;
+        -j|--jobs)       jobs="${2:?missing value for $1}"; shift 2 ;;
+        -T|--timeout)    timeout="${2:?missing value for $1}"; shift 2 ;;
+        -C|--client)     client="${2:?missing value for $1}"; shift 2 ;;
+        --compare-args)  compare_args="${2?missing value for $1}"; shift 2 ;;
+        --rebuild)       rebuild=1; shift ;;
+        --force)         force=1; shift ;;
+        --allow-same)    allow_same=1; shift ;;
+        --fresh-cache)   fresh_cache=1; shift ;;
+        -h|--help)       usage; exit 0 ;;
+        --)              shift; passthrough=("$@"); break ;;
+        -*)              die "unknown option: $1 (see --help)" ;;
+        *)               positional+=("$1"); shift ;;
+    esac
+done
+
+[[ ${#positional[@]} -ge 3 ]] || { usage >&2; exit 1; }
+[[ -n "$workspace" ]] || die "--workspace is required"
+
+# The script owns every path option; refuse overrides that would break isolation.
+for a in "${passthrough[@]}"; do
+    case "$a" in
+        -r|-w|--results_file|--results_file=*|--working_dir|--working_dir=*|--cache_dir|--cache_dir=*|--restart)
+            die "'$a' is managed by this script and cannot be passed through" ;;
+    esac
+done
+
+if [[ -z "$engine" ]]; then
+    for candidate in docker podman; do
+        if command -v "$candidate" >/dev/null; then engine="$candidate"; break; fi
+    done
+    [[ -n "$engine" ]] || die "neither docker nor podman is installed"
+fi
+command -v "$engine" >/dev/null || die "container engine '$engine' is not installed"
+
+cd "$GIGAHORSE_ROOT"
+
+# --- Resolve commits ----------------------------------------------------------------------
+
+base_ref="${positional[0]}"
+cand_ref="${positional[1]}"
+datasets=("${positional[@]:2}")
+
+resolve() {
+    git rev-parse --verify --quiet "${1}^{commit}" \
+        || die "cannot resolve '$1' to a commit (try 'git fetch' first)"
+}
+
+base_commit="$(resolve "$base_ref")"
+cand_commit="$(resolve "$cand_ref")"
+if [[ "$base_commit" == "$cand_commit" && $allow_same -eq 0 ]]; then
+    die "base and candidate are the same commit ($base_commit); use --allow-same to proceed"
+fi
+
+# --- Validate datasets --------------------------------------------------------------------
+
+declare -A seen_names=()
+dataset_paths=()
+dataset_names=()
+for d in "${datasets[@]}"; do
+    [[ -e "$d" ]] || die "dataset not found: $d"
+    path="$(readlink -f "$d")"
+    name="$(basename "$path")"
+    [[ -z "${seen_names[$name]:-}" ]] \
+        || die "datasets '${seen_names[$name]}' and '$path' share the name '$name'"
+    seen_names[$name]="$path"
+    dataset_paths+=("$path")
+    dataset_names+=("$name")
+done
+
+mkdir -p "$workspace"
+workspace="$(readlink -f "$workspace")"
+
+# --- Images -------------------------------------------------------------------------------
+
+image_revision() {
+    "$engine" image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' \
+        "$1" 2>/dev/null || true
+}
+
+ensure_image() {
+    local commit="$1" ref="$2" tag
+    tag="gigahorse:$(git rev-parse --short "$commit")"
+    if [[ $rebuild -eq 1 || "$(image_revision "$tag")" != "$commit" ]]; then
+        echo ">> Building image $tag for $ref" >&2
+        "$GIGAHORSE_ROOT/bin/build_docker_at_commit" -e "$engine" -t "$tag" "$commit" >&2
+        [[ "$(image_revision "$tag")" == "$commit" ]] \
+            || die "image $tag does not carry the revision label $commit after building"
+    else
+        echo ">> Reusing image $tag" >&2
+    fi
+    echo "$tag"
+}
+
+check_options() {
+    local tag="$1" help opt
+    help="$("$engine" run --rm --network none "$tag" --help 2>&1)" \
+        || die "could not run '$tag --help':"$'\n'"$help"
+    for opt in --results_file --working_dir --cache_dir; do
+        grep -q -- "$opt" <<<"$help" \
+            || die "image $tag's gigahorse.py does not support $opt, so it cannot be isolated"
+    done
+}
+
+base_image="$(ensure_image "$base_commit" "$base_ref")"
+if [[ "$cand_commit" == "$base_commit" ]]; then
+    cand_image="$base_image"
+else
+    cand_image="$(ensure_image "$cand_commit" "$cand_ref")"
+fi
+check_options "$base_image"
+[[ "$cand_image" == "$base_image" ]] || check_options "$cand_image"
+
+# --- Runs ---------------------------------------------------------------------------------
+
+if [[ "$engine" == podman ]]; then
+    # keep-id alone still runs as the image's USER (gigahorse), which maps to a sub-UID.
+    user_args=(--userns=keep-id --user "$(id -u):$(id -g)")
+else
+    user_args=(-u "$(id -u):$(id -g)")
+fi
+
+gh_args=()
+[[ -n "$jobs" ]] && gh_args+=(-j "$jobs")
+[[ -n "$timeout" ]] && gh_args+=(-T "$timeout")
+[[ -n "$client" ]] && gh_args+=(-C "$client")
+gh_args+=("${passthrough[@]}")
+
+failures=0
+summary=()
+
+# Killing this script does not stop a container it started, so stop it explicitly.
+current_container=""
+on_interrupt() {
+    if [[ -n "$current_container" ]]; then
+        echo ">> Interrupted, stopping $current_container" >&2
+        "$engine" stop -t 5 "$current_container" >/dev/null 2>&1 || true
+    fi
+    exit 130
+}
+trap on_interrupt INT TERM HUP
+
+# run_one <dataset-path> <dataset-name> <label> <commit> <ref> <image>
+run_one() {
+    local data="$1" name="$2" label="$3" commit="$4" ref="$5" image="$6"
+    local short run_id run_dir results container status start end image_id input cache lock_fd
+    short="$(git rev-parse --short "$commit")"
+    run_id="$label-$short"
+    run_dir="$workspace/$name/$run_id"
+    results="$run_id.json"
+    container="gh-$name-$run_id-$$"
+    container="${container//[^a-zA-Z0-9_.-]/_}"
+
+    if [[ -e "$run_dir" ]]; then
+        [[ $force -eq 1 ]] || die "$run_dir already exists (use --force to redo it)"
+        rm -rf "$run_dir"
+    fi
+    mkdir -p "$run_dir/work"
+
+    # A dataset may be a directory or a single file; mount it read-only at the same name.
+    input="/data/$name"
+    image_id="$("$engine" image inspect --format '{{.Id}}' "$image")"
+    image_id="${image_id#sha256:}"
+
+    # The cache is keyed by commit *and* image ID: a rebuilt image (possibly with a different
+    # Souffle) never reuses binaries compiled by another image.
+    if [[ $fresh_cache -eq 1 ]]; then
+        cache="$run_dir/cache"
+    else
+        cache="$workspace/.cache/$short-${image_id:0:12}"
+    fi
+    mkdir -p "$cache"
+
+    # gigahorse.py copies binaries to fixed names in the cache, so two concurrent runs using
+    # the same cache (e.g. from another invocation) must not overlap.
+    exec {lock_fd}>"$cache/.lock"
+    if ! flock -n "$lock_fd"; then
+        echo ">> [$name] Waiting for another run using $cache" >&2
+        flock "$lock_fd"
+    fi
+
+    local cmd=(
+        "$engine" run --rm
+        --name "$container"
+        --network none
+        --read-only --tmpfs /tmp:exec
+        "${user_args[@]}"
+        -v "$data:$input:ro"
+        -v "$run_dir:/out:rw"
+        -v "$cache:/cache:rw"
+        -w "$CONTAINER_ROOT"
+        "$image"
+        "$input"
+        --results_file "/out/$results"
+        --working_dir /out/work
+        --cache_dir /cache
+        "${gh_args[@]}"
+    )
+
+    start="$(date -Iseconds)"
+    {
+        echo "LABEL=$label"
+        echo "COMMIT=$commit"
+        echo "REF=$ref"
+        echo "IMAGE=$image"
+        echo "IMAGE_ID=$image_id"
+        echo "DATASET=$data"
+        echo "ENGINE=$engine"
+        echo "CACHE=$cache"
+        echo "COMMAND=$(printf '%q ' "${cmd[@]}")"
+        echo "START=$start"
+    } >"$run_dir/run.env"
+
+    echo ">> [$name] Running $label $short ($ref)"
+    set +e
+    current_container="$container"
+    # Run in the background and wait: bash defers traps until a foreground command exits,
+    # whereas 'wait' returns as soon as a signal arrives. With pipefail, the pipeline's
+    # status is the engine's status unless tee itself fails.
+    "${cmd[@]}" 2>&1 | tee "$run_dir/run.log" &
+    wait $!
+    status=$?
+    current_container=""
+    set -e
+    exec {lock_fd}>&-
+    end="$(date -Iseconds)"
+    {
+        echo "END=$end"
+        echo "EXIT_CODE=$status"
+    } >>"$run_dir/run.env"
+
+    if [[ $status -ne 0 || ! -f "$run_dir/$results" ]]; then
+        echo ">> [$name] $label $short FAILED (exit $status), see $run_dir/run.log" >&2
+        failures=$((failures + 1))
+        summary+=("$name: $label $short FAILED -> $run_dir")
+        return 1
+    fi
+    summary+=("$name: $label $short ok -> $run_dir")
+    return 0
+}
+
+if command -v uv >/dev/null; then
+    compare_cmd=(uv run --project "$GIGAHORSE_ROOT" python "$GIGAHORSE_ROOT/tooling/compare-runs.py")
+else
+    compare_cmd=(python3 "$GIGAHORSE_ROOT/tooling/compare-runs.py")
+fi
+
+for i in "${!dataset_paths[@]}"; do
+    data="${dataset_paths[$i]}"
+    name="${dataset_names[$i]}"
+    base_short="$(git rev-parse --short "$base_commit")"
+    cand_short="$(git rev-parse --short "$cand_commit")"
+
+    ok=1
+    run_one "$data" "$name" base "$base_commit" "$base_ref" "$base_image" || ok=0
+    run_one "$data" "$name" cand "$cand_commit" "$cand_ref" "$cand_image" || ok=0
+
+    if [[ $ok -eq 1 ]]; then
+        echo ">> [$name] Comparing runs"
+        read -r -a cargs <<<"$compare_args"
+        set +e
+        "${compare_cmd[@]}" "${cargs[@]}" \
+            "$workspace/$name/base-$base_short/base-$base_short.json" \
+            "$workspace/$name/cand-$cand_short/cand-$cand_short.json" \
+            | tee "$workspace/$name/comparison.txt"
+        cstatus="${PIPESTATUS[0]}"
+        set -e
+        if [[ $cstatus -ne 0 ]]; then
+            echo ">> [$name] compare-runs.py failed (exit $cstatus)" >&2
+            failures=$((failures + 1))
+        fi
+        summary+=("$name: comparison -> $workspace/$name/comparison.txt")
+    else
+        echo ">> [$name] Skipping comparison because a run failed" >&2
+    fi
+done
+
+echo
+echo ">> Summary"
+printf '   %s\n' "${summary[@]}"
+[[ $failures -eq 0 ]] || { echo ">> $failures failure(s)" >&2; exit 1; }
