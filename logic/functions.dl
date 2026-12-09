@@ -1369,18 +1369,47 @@ NumberOfFunctionReturnArguments(func, n) :-
 
   /**
     SSA LOGIC starts here
+
+    Two PHI placement algorithms live side by side. Their supporting relations
+    are always computed; the macro PHI_PLACEMENT_CFG only selects the main rules
+    (see "Algorithm selection" below): the rules that derive
+    PHIVarIntroductionPointUnfiltered and, for the value-set algorithm, the
+    recursive extension of PHIVarUsedInBlock:
+
+      - default (value sets): the original back-propagation over value sets,
+        plus recursive and front-propagation PHI insertion.
+      - PHI_PLACEMENT_CFG (CFG): PHIDemand / PHIOwner, described below.
+
+    Select the CFG algorithm with: ./gigahorse.py -M "PHI_PLACEMENT_CFG=" ...
+    The chosen algorithm is reported by Analytics_PHIPlacementCFG
+    (see decompiler_analytics.dl).
   */
   .decl PolymorphicFunctionalInputIndex(block: IRBlock, stackIndex: StackIndex)
   DEBUG_OUTPUT(PolymorphicFunctionalInputIndex)
-  .decl PolymorphicFunctionalInputIndex_VarNum(block: IRBlock, stackIndex: StackIndex, varNum: number)
-  DEBUG_OUTPUT(PolymorphicFunctionalInputIndex_VarNum)
-  .decl PolymorphicFunctionalInputIndex_VarOrdSum(block: IRBlock, stackIndex: StackIndex, varSum: number)
-  DEBUG_OUTPUT(PolymorphicFunctionalInputIndex_VarOrdSum)
 
   PolymorphicFunctionalInputIndex(irblock, stackIndex):-
     FunctionalBlockInputContents(irblock, stackIndex, var1),
     FunctionalBlockInputContents(irblock, stackIndex, var2),
     var1 != var2.
+
+  // Seeds: polymorphic stack indexes used by statements of the block.
+  // The value-set algorithm also adds the slots found by RecursivePHIVarUsedInBlock.
+  .decl PHIVarUsedInBlock(block: IRBlock, stackIndex: StackIndex)
+  DEBUG_OUTPUT(PHIVarUsedInBlock)
+
+  PHIVarUsedInBlock(irblock, stackIndex):-
+    FunctionalStatement_Uses_Local(irstmt, stackIndex, _),
+    CheckIsStackIndex(stackIndex),
+    IRStatement_Block(irstmt, irblock),
+    PolymorphicFunctionalInputIndex(irblock, stackIndex).
+
+  /**
+    Value-set algorithm (original logic)
+  */
+  .decl PolymorphicFunctionalInputIndex_VarNum(block: IRBlock, stackIndex: StackIndex, varNum: number)
+  DEBUG_OUTPUT(PolymorphicFunctionalInputIndex_VarNum)
+  .decl PolymorphicFunctionalInputIndex_VarOrdSum(block: IRBlock, stackIndex: StackIndex, varSum: number)
+  DEBUG_OUTPUT(PolymorphicFunctionalInputIndex_VarOrdSum)
 
   PolymorphicFunctionalInputIndex_VarNum(irblock, stackIndex, varNum):-
     PolymorphicFunctionalInputIndex(irblock, stackIndex),
@@ -1410,23 +1439,9 @@ NumberOfFunctionReturnArguments(func, n) :-
     PolymorphicFunctionalOutputIndex(irblock, stackIndex),
     varSum = sum ord(var): FunctionalBlockOutputContents(irblock, stackIndex, var).
 
-  .decl PHIVarUsedInBlock(block: IRBlock, stackIndex: StackIndex)
-  DEBUG_OUTPUT(PHIVarUsedInBlock)
-
   // only the phi vars discovered by the recursive analysis
   .decl RecursivePHIVarUsedInBlock(block: IRBlock, stackIndex: StackIndex)
   DEBUG_OUTPUT(RecursivePHIVarUsedInBlock)
-
-  PHIVarUsedInBlock(irblock, stackIndex):-
-    FunctionalStatement_Uses_Local(irstmt, stackIndex, _),
-    CheckIsStackIndex(stackIndex),
-    IRStatement_Block(irstmt, irblock),
-    FunctionalBlockInputContents(irblock, stackIndex, var1),
-    FunctionalBlockInputContents(irblock, stackIndex, var2),
-    var1 != var2.
-
-  PHIVarUsedInBlock(irblock, stackIndex):-
-    RecursivePHIVarUsedInBlock(irblock, stackIndex).
 
   .decl PHIVarUsedInBlockFullyBackpropagatesTo(block: IRBlock, stackIndex: StackIndex, prevBlock: IRBlock, prevIndex: StackIndex)
   DEBUG_OUTPUT(PHIVarUsedInBlockFullyBackpropagatesTo)
@@ -1466,9 +1481,9 @@ NumberOfFunctionReturnArguments(func, n) :-
     varNum != otherVarNum,
     FunctionalBlockOutLocalStackContents(prevBlock, stopIndex, prevIndex).
 
-
   /**
     Version of the previous predicate that tracks all individual variables
+    (used by the SSA_IMPROVEMENT logic).
   */
   .decl PHIVarUsedInBlockBackpropagatesTo(block: IRBlock, stackIndex: StackIndex, prevBlock: IRBlock, prevIndex: StackIndex)
   DEBUG_OUTPUT(PHIVarUsedInBlockBackpropagatesTo)
@@ -1515,6 +1530,128 @@ NumberOfFunctionReturnArguments(func, n) :-
     PHIVarFrontPropagatesTo(defBlock, phiIndex, phiVar, currBlock, currIndex),
     PrevOfDivergenceBlock(currBlock).
 
+  /**
+    CFG algorithm
+
+    PHI placement is driven by the local CFG, not by value sets.
+    A demand for the value of a polymorphic input slot (block, index) walks back
+    only through single-predecessor blocks. It stops at the first join block (or
+    the function entry), which owns the PHI for that slot. The operands of that
+    PHI are new demands, one per incoming edge, so nested PHIs come out
+    naturally, and every PHI is named by its location (block, index).
+
+    Value sets are only used to decide whether a slot needs a PHI at all
+    (polymorphic) or already names its single reaching definition (monomorphic).
+    Two slots with equal value sets can still hold different SSA values, so set
+    equality is never used to identify values.
+
+    The result is correct but not minimal: joins where every incoming edge
+    carries the same value get a trivial PHI (e.g. phi(x1, x1)). Remove those in
+    a post-pass (Braun et al.'s tryRemoveTrivialPhi) if needed.
+  */
+  .decl SSAJoinBlock(block: IRBlock)
+  SSAJoinBlock(block):-
+    LocalBlockEdge(prev1, block),
+    LocalBlockEdge(prev2, block), prev1 != prev2.
+
+  /**
+    We need the SSA value held by polymorphic input slot `stackIndex` of `block`.
+    Propagates to the predecessors' input slots that feed it. For a non-join block
+    this follows the single predecessor chain; for a join it asks for the PHI operands.
+  */
+  .decl PHIDemand(block: IRBlock, stackIndex: StackIndex)
+  DEBUG_OUTPUT(PHIDemand)
+
+  PHIDemand(irblock, stackIndex):-
+    PHIVarUsedInBlock(irblock, stackIndex),
+    !ContractHasIRQualityIssue().
+
+  PHIDemand(prevBlock, prevIndex):-
+    PHIDemand(block, stackIndex),
+    LocalBlockEdge(prevBlock, block),
+    FunctionalBlockOutLocalStackContents(prevBlock, stackIndex, prevIndexOrVar),
+    CheckIsStackIndex(prevIndexOrVar),
+    prevIndex = as(prevIndexOrVar, StackIndex),
+    PolymorphicFunctionalInputIndex(prevBlock, prevIndex).
+
+  /**
+    The PHI location (`ownerBlock`, `ownerIndex`) whose variable is the value of
+    the demanded slot. Functional by construction: the walk back only crosses
+    single-predecessor blocks, so it reaches exactly one owner.
+  */
+  .decl PHIOwner(block: IRBlock, stackIndex: StackIndex, ownerBlock: IRBlock, ownerIndex: StackIndex)
+  DEBUG_OUTPUT(PHIOwner)
+
+  PHIOwner(block, stackIndex, block, stackIndex):-
+    PHIDemand(block, stackIndex),
+    SSAJoinBlock(block).
+
+  PHIOwner(block, stackIndex, block, stackIndex):-
+    PHIDemand(block, stackIndex),
+    IRFunctionEntry(block).
+
+  PHIOwner(block, stackIndex, ownerBlock, ownerIndex):-
+    PHIDemand(block, stackIndex),
+    !SSAJoinBlock(block),
+    !IRFunctionEntry(block),
+    LocalBlockEdge(prevBlock, block),
+    FunctionalBlockOutLocalStackContents(prevBlock, stackIndex, prevIndexOrVar),
+    CheckIsStackIndex(prevIndexOrVar),
+    prevIndex = as(prevIndexOrVar, StackIndex),
+    PHIOwner(prevBlock, prevIndex, ownerBlock, ownerIndex).
+
+  // Integrity checks: both should be empty.
+  .decl PHIDemandWithoutOwner(block: IRBlock, stackIndex: StackIndex)
+  DEBUG_OUTPUT(PHIDemandWithoutOwner)
+  PHIDemandWithoutOwner(block, stackIndex):-
+    PHIDemand(block, stackIndex),
+    !PHIOwner(block, stackIndex, _, _).
+
+  .decl PHIDemandWithManyOwners(block: IRBlock, stackIndex: StackIndex)
+  DEBUG_OUTPUT(PHIDemandWithManyOwners)
+  PHIDemandWithManyOwners(block, stackIndex):-
+    PHIOwner(block, stackIndex, ownerBlock1, ownerIndex1),
+    PHIOwner(block, stackIndex, ownerBlock2, ownerIndex2),
+    (ownerBlock1 != ownerBlock2 ; ownerIndex1 != ownerIndex2).
+
+  /**
+    Polymorphic `stackIndex` at `irblock` holds PHI variable defined in `defBlockIndex` of `defBlock`.
+    Uses results of the "unfiltered" variant. If they are precise (with only one introduction point) they are used,
+    otherwise it falls back to introducing a new phi variable at the same block.
+  */
+  .decl PHIVarIntroductionPoint(irblock: IRBlock, stackIndex: StackIndex, defBlock: IRBlock, defBlockIndex: StackIndex)
+  .output PHIVarIntroductionPoint
+
+  .decl PHIVarIntroductionPointUnfiltered(irblock: IRBlock, stackIndex: StackIndex, defBlock: IRBlock, defBlockIndex: StackIndex) // btree_delete
+  .output PHIVarIntroductionPointUnfiltered
+
+  .decl PHIVar_Pred(irblock: IRBlock, stackIndex: StackIndex, prev: IRBlock, var: Variable)
+
+  .decl PlacementFellBack(irblock: IRBlock, stackIndex: StackIndex)
+
+  /**
+    Algorithm selection: the only rules that differ between the two algorithms.
+  */
+#ifdef PHI_PLACEMENT_CFG
+  PHIVarIntroductionPointUnfiltered(block, stackIndex, ownerBlock, ownerIndex):-
+    PHIOwner(block, stackIndex, ownerBlock, ownerIndex).
+#else
+  PHIVarUsedInBlock(irblock, stackIndex):-
+    RecursivePHIVarUsedInBlock(irblock, stackIndex).
+
+  // main rule: add introduction point when a (non-dominated) previous block does not include
+  PHIVarIntroductionPointUnfiltered(irblock, stackIndex, defBlock, defBlockIndex):-
+    PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, defBlock, defBlockIndex),
+    LocalBlockEdge(prevBlock, defBlock),
+    // !Dominates(defBlock, prevBlock),
+    !ContractHasIRQualityIssue(),
+    !PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, prevBlock, _).
+
+  PHIVarIntroductionPointUnfiltered(irblock, stackIndex, defBlock, defBlockIndex):-
+    PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, defBlock, defBlockIndex),
+    !ContractHasIRQualityIssue(),
+    IRFunctionEntry(defBlock).
+
   PHIVarIntroductionPointUnfiltered(joinBlock, joinIndex, joinBlock, joinIndex):-
    PHIVarFrontPropagatesToPrevOfDivBlock(defBlock1, defIndex1, phiVar1, prevBlock1, prevIndex1),
    LocalBlockEdge(prevBlock1, joinBlock),
@@ -1528,60 +1665,13 @@ NumberOfFunctionReturnArguments(func, n) :-
    PolymorphicFunctionalInputIndex_VarOrdSum(prevBlock1, prevIndex1, varSum),
    PolymorphicFunctionalInputIndex_VarOrdSum(prevBlock2, prevIndex2, varSum).
    .plan 1:(4,3,2,1,5,6,7,8,9,10,11)
-
-// PHIVarIntroductionPointUnfiltered(joinBlock, joinIndex, joinBlock, joinIndex):-
-//    PHIVarFrontPropagatesTo(defBlock1, defIndex1, phiVar1, joinBlock, joinIndex),
-//    PHIVarFrontPropagatesTo(defBlock2, defIndex2, phiVar2, joinBlock, joinIndex), phiVar2 != phiVar1,
-//    PolymorphicFunctionalInputIndex_VarOrdSum(defBlock1, defIndex1, varSum),
-//    PolymorphicFunctionalInputIndex_VarOrdSum(defBlock2, defIndex2, varSum),
-//    PolymorphicFunctionalInputIndex_VarOrdSum(joinBlock, joinIndex, varSum).
-//    .plan 1:(2,1,3,4,5)
-
-  /**
-    Polymorphic `stackIndex` at `irblock` holds PHI variable defined in `defBlockIndex` of `defBlock`.
-    Uses results of the "unfiltered" variant. If they are precise (with only one introduction point) they are used,
-    otherwise it falls back to the old logic, introducing a new phi variable at the same block.
-  */
-  .decl PHIVarIntroductionPoint(irblock: IRBlock, stackIndex: StackIndex, defBlock: IRBlock, defBlockIndex: StackIndex)
-  .output PHIVarIntroductionPoint
-
-  .decl PHIVarIntroductionPointUnfiltered(irblock: IRBlock, stackIndex: StackIndex, defBlock: IRBlock, defBlockIndex: StackIndex) // btree_delete
-  .output PHIVarIntroductionPointUnfiltered
-
-  .decl PHIVar_Pred(irblock: IRBlock, stackIndex: StackIndex, prev: IRBlock, var: Variable)
-
-  .decl PlacementFellBack(irblock: IRBlock, stackIndex: StackIndex)
-
-  // subsumptive rule: remove post dominated inferences for the same (irblock, stackIndex) pair
-  // Is limited by PostDominates. See rel definition.
-//   PHIVarIntroductionPointUnfiltered(irblock, stackIndex, otherBlock, otherIndex) <= PHIVarIntroductionPointUnfiltered(irblock, stackIndex, defBlock, defBlockIndex):-
-//     // Dominates(defBlock, otherBlock).
-//     PostDominates(defBlock, otherBlock).
-
-  // main rule: add introduction point when a (non-dominated) previous block does not include
-  PHIVarIntroductionPointUnfiltered(irblock, stackIndex, defBlock, defBlockIndex):-
-    PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, defBlock, defBlockIndex),
-    LocalBlockEdge(prevBlock, defBlock),
-    // !Dominates(defBlock, prevBlock),
-    !ContractHasIRQualityIssue(),
-    !PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, prevBlock, _).
+#endif
 
   PHIVar_Pred(defBlock, defBlockIndex, prevBlock, var):-
     PHIVarIntroductionPointUnfiltered(_, _, defBlock, defBlockIndex),
     LocalBlockEdge(prevBlock, defBlock),
     PostFunctionalBlockOutputContents(prevBlock, defBlockIndex, var),
     !ContractHasIRQualityIssue().
-    // !PHIStmtAndVariable(defBlock, defBlockIndex, _, _, var).
-
-//   PHIVarIntroductionPoint(irblock, stackIndex, defBlock, defBlockIndex):-
-//     PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, defBlock, defBlockIndex),
-//     !ContractHasIRQualityIssue(),
-//     !LocalBlockEdge(_, defBlock).
-
-  PHIVarIntroductionPointUnfiltered(irblock, stackIndex, defBlock, defBlockIndex):-
-    PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, defBlock, defBlockIndex),
-    !ContractHasIRQualityIssue(),
-    IRFunctionEntry(defBlock).
 
   // For functions with imprecision, we just insert the PHI statements at the use block
   PHIVarIntroductionPointUnfiltered(irblock, stackIndex, irblock, stackIndex):-
@@ -1596,13 +1686,6 @@ NumberOfFunctionReturnArguments(func, n) :-
   PHIVarIntroductionPoint(irblock, stackIndex, defBlock, defBlockIndex):-
     PHIVarIntroductionPointUnfiltered(irblock, stackIndex, defBlock, defBlockIndex),
     1 = count: PHIVarIntroductionPointUnfiltered(irblock, stackIndex, _, _).
-
-  // Disable for now as it is imprecise
-//   PHIVarIntroductionPoint(irblock, stackIndex, defBlock, defBlockIndex):-
-//     PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, defBlock, defBlockIndex),
-//     LocalBlockEdge(prevBlock, defBlock),
-//     PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, prevBlock, _),
-//     Dominates(defBlock, prevBlock).
 
   /**
     SSA LOGIC ends here

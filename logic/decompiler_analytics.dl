@@ -515,6 +515,28 @@ Analytics_PHIMultiplePreds(defBlock, prevBlock):-
   lastFunctional.PHIVar_Pred(defBlock, defBlockIndex, prevBlock, pred1),
   lastFunctional.PHIVar_Pred(defBlock, defBlockIndex, prevBlock, pred2), pred1 != pred2.
 
+// Which PHI placement algorithm was used: 1 = CFG (PHI_PLACEMENT_CFG), 0 = value sets.
+.decl Analytics_PHIPlacementCFG(flag: number)
+.output Analytics_PHIPlacementCFG
+
+#ifdef PHI_PLACEMENT_CFG
+Analytics_PHIPlacementCFG(1).
+#endif
+
+// PHI placement integrity checks (see PHIOwner in functions.dl): both should be empty.
+// They describe the CFG algorithm, which is computed in both configurations.
+.decl Analytics_PHIDemandWithoutOwner(block: IRBlock, stackIndex: StackIndex)
+.output Analytics_PHIDemandWithoutOwner
+
+Analytics_PHIDemandWithoutOwner(block, stackIndex):-
+  lastFunctional.PHIDemandWithoutOwner(block, stackIndex).
+
+.decl Analytics_PHIDemandWithManyOwners(block: IRBlock, stackIndex: StackIndex)
+.output Analytics_PHIDemandWithManyOwners
+
+Analytics_PHIDemandWithManyOwners(block, stackIndex):-
+  lastFunctional.PHIDemandWithManyOwners(block, stackIndex).
+
 /**
   Mostly obscure metrics after this point.
   Some are things that don't really matter,
