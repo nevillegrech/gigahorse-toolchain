@@ -1370,19 +1370,23 @@ NumberOfFunctionReturnArguments(func, n) :-
   /**
     SSA LOGIC starts here
 
-    Two PHI placement algorithms live side by side. Their supporting relations
-    are always computed; the macro PHI_PLACEMENT_CFG only selects the main rules
-    (see "Algorithm selection" below): the rules that derive
-    PHIVarIntroductionPointUnfiltered and, for the value-set algorithm, the
-    recursive extension of PHIVarUsedInBlock:
+    Three PHI placement algorithms live side by side. Their supporting relations
+    are always defined; a macro only selects the main rules (see "Algorithm
+    selection" below): the rules that derive PHIVarIntroductionPointUnfiltered,
+    for the value-set algorithm the recursive extension of PHIVarUsedInBlock,
+    and for the minimal algorithm PHIVar_Pred:
 
       - default (value sets): the original back-propagation over value sets,
         plus recursive and front-propagation PHI insertion.
       - PHI_PLACEMENT_CFG (CFG): PHIDemand / PHIOwner, described below.
+        Correct but not minimal (trivial PHIs).
+      - PHI_PLACEMENT_MINIMAL (minimal): iterated dominance frontiers on a
+        value-flow graph built from PHIDemand, described below.
 
-    Select the CFG algorithm with: ./gigahorse.py -M "PHI_PLACEMENT_CFG=" ...
-    The chosen algorithm is reported by Analytics_PHIPlacementCFG
-    (see decompiler_analytics.dl).
+    Select with: ./gigahorse.py -M "PHI_PLACEMENT_CFG=" ...
+             or: ./gigahorse.py -M "PHI_PLACEMENT_MINIMAL=" ...
+    The chosen algorithm is reported by Analytics_PHIPlacementCFG and
+    Analytics_PHIPlacementMinimal (see decompiler_analytics.dl).
   */
   .decl PolymorphicFunctionalInputIndex(block: IRBlock, stackIndex: StackIndex)
   DEBUG_OUTPUT(PolymorphicFunctionalInputIndex)
@@ -1615,6 +1619,208 @@ NumberOfFunctionReturnArguments(func, n) :-
     (ownerBlock1 != ownerBlock2 ; ownerIndex1 != ownerIndex2).
 
   /**
+    Minimal algorithm: PHI placement via iterated dominance frontiers on a
+    value-flow graph (VFG), Cytron et al. style.
+
+    - Nodes are values, not blocks: one node per demanded polymorphic slot (block, index),
+      one node per variable (real def or formal arg), one virtual root per function.
+      Monomorphic slots collapse into their variable's node, so DUP/SWAP/pass-through
+      never create definitions.
+    - PHIs go exactly at the iterated dominance frontier of the variable nodes,
+      computed on this graph. Minimal w.r.t. values, no trivial-PHI removal needed,
+      irreducible CFGs need no special case.
+    - The value of every node is the nearest dominating PHI-or-variable node.
+
+    The relations are only consumed when PHI_PLACEMENT_MINIMAL is defined; otherwise
+    Souffle drops them unless DEBUG_OUTPUT makes them outputs.
+  */
+
+  /**
+    VFG edges. `pred` is the CFG predecessor the value comes through
+    (needed to emit one PHI operand per incoming edge).
+  */
+  .decl VFGEdgeVia(from: VFGNode, to: VFGNode, pred: IRBlock)
+  .decl VFGEdge(from: VFGNode, to: VFGNode)
+  .decl VFGNodeInFunction(n: VFGNode, f: IRFunction)
+  DEBUG_OUTPUT(VFGEdgeVia)
+
+  // (1) polymorphic slot of the predecessor feeds a demanded slot
+  VFGEdgeVia($VSlot(prevBlock, prevIndex), $VSlot(block, stackIndex), prevBlock):-
+    PHIDemand(block, stackIndex),
+    LocalBlockEdge(prevBlock, block),
+    FunctionalBlockOutLocalStackContents(prevBlock, stackIndex, prevIndexOrVar),
+    CheckIsStackIndex(prevIndexOrVar),
+    prevIndex = as(prevIndexOrVar, StackIndex),
+    PHIDemand(prevBlock, prevIndex).
+
+  // (2) monomorphic slot of the predecessor: the edge comes from its single variable
+  VFGEdgeVia($VVar(var), $VSlot(block, stackIndex), prevBlock):-
+    PHIDemand(block, stackIndex),
+    LocalBlockEdge(prevBlock, block),
+    FunctionalBlockOutLocalStackContents(prevBlock, stackIndex, prevIndexOrVar),
+    CheckIsStackIndex(prevIndexOrVar),
+    prevIndex = as(prevIndexOrVar, StackIndex),
+    !PolymorphicFunctionalInputIndex(prevBlock, prevIndex),
+    FunctionalBlockInputContents(prevBlock, prevIndex, var).
+
+  // (3) slot defined in the predecessor (incl. call return values)
+  VFGEdgeVia($VVar(var), $VSlot(block, stackIndex), prevBlock):-
+    PHIDemand(block, stackIndex),
+    LocalBlockEdge(prevBlock, block),
+    FunctionalBlockOutLocalStackContents(prevBlock, stackIndex, varOrIndex),
+    CheckIsVariable(varOrIndex),
+    var = as(varOrIndex, Variable).
+
+  // No edge rule for formal arguments: function entry blocks are separate blocks
+  // with no incoming edges, so their slots only hold the arguments (monomorphic)
+  // and are never demanded. Arguments enter the VFG through rule (2).
+
+  // (4) hole: a predecessor has no value for this slot (inconsistent heights).
+  //     Model as "undefined" coming from the root, and report it.
+  .decl VFGHole(block: IRBlock, stackIndex: StackIndex, prevBlock: IRBlock)
+  DEBUG_OUTPUT(VFGHole)
+
+  VFGHole(block, stackIndex, prevBlock),
+  VFGEdgeVia($VRoot(func), $VSlot(block, stackIndex), prevBlock):-
+    PHIDemand(block, stackIndex),
+    LocalBlockEdge(prevBlock, block),
+    !FunctionalBlockOutLocalStackContents(prevBlock, stackIndex, _),
+    IRInFunction(block, func).
+
+  VFGEdge(from, to):- VFGEdgeVia(from, to, _).
+
+  // (5) root of each function points to every variable node used in it
+  VFGEdge($VRoot(func), $VVar(var)):-
+    VFGEdge($VVar(var), $VSlot(block, _)),
+    IRInFunction(block, func).
+
+  VFGNodeInFunction($VSlot(block, stackIndex), func):-
+    PHIDemand(block, stackIndex),
+    IRInFunction(block, func).
+
+  VFGNodeInFunction($VVar(var), func):-
+    VFGEdge($VRoot(func), $VVar(var)).
+
+  VFGNodeInFunction($VRoot(func), func):-
+    VFGNodeInFunction(_, func).
+
+  /**
+    Dominators on the VFG, same scheme as the global Dominates relation:
+    `c` does not dominate `n` if there is a path from the root to `n` avoiding `c`.
+    Quadratic in the number of VFG nodes per function; the VFG only contains
+    demanded slots, so it should stay small.
+  */
+  .decl VDoesNotDominate(c: VFGNode, n: VFGNode)
+  .decl VDominates(c: VFGNode, n: VFGNode)
+  .decl VStrictlyDominates(c: VFGNode, n: VFGNode)
+
+  VDoesNotDominate(c, $VRoot(func)):-
+    VFGNodeInFunction(c, func),
+    c != $VRoot(func).
+
+  VDoesNotDominate(c, n):-
+    VDoesNotDominate(c, m),
+    VFGEdge(m, n),
+    n != c.
+
+  VDominates(c, n):-
+    VFGNodeInFunction(c, func),
+    VFGNodeInFunction(n, func),
+    !VDoesNotDominate(c, n).
+
+  VStrictlyDominates(c, n):-
+    VDominates(c, n), c != n.
+
+  // Immediate dominator: the strict dominator that every other strict dominator dominates.
+  .decl VNotIDom(d: VFGNode, n: VFGNode)
+  .decl VIDom(d: VFGNode, n: VFGNode)
+
+  VNotIDom(d, n):-
+    VStrictlyDominates(d, n),
+    VStrictlyDominates(e, n),
+    VStrictlyDominates(d, e).
+
+  VIDom(d, n):-
+    VStrictlyDominates(d, n),
+    !VNotIDom(d, n).
+
+  /**
+    Dominance frontier and iterated dominance frontier.
+    n is in DF(x) iff x dominates a predecessor of n but does not strictly dominate n.
+    PHIs: IDF of the definition nodes (variables and the root, i.e. "undefined").
+  */
+  .decl VDF(x: VFGNode, n: VFGNode)
+  VDF(x, n):-
+    VFGEdge(m, n),
+    VDominates(x, m),
+    !VStrictlyDominates(x, n).
+
+  .decl VPhi(n: VFGNode)
+  DEBUG_OUTPUT(VPhi)
+
+  VPhi(n):- VDF($VVar(_), n).
+  VPhi(n):- VDF($VRoot(_), n).
+  VPhi(n):- VDF(x, n), VPhi(x).
+
+  /**
+    Value held by each VFG node: itself if it is a PHI, a variable or the root;
+    otherwise the value of its immediate dominator.
+  */
+  .decl VValue(n: VFGNode, val: VFGNode)
+  DEBUG_OUTPUT(VValue)
+
+  VValue(n, n):- VPhi(n).
+  VValue($VVar(var), $VVar(var)):- VFGNodeInFunction($VVar(var), _).
+  VValue($VRoot(func), $VRoot(func)):- VFGNodeInFunction($VRoot(func), func).
+
+  VValue($VSlot(block, stackIndex), val):-
+    VFGNodeInFunction($VSlot(block, stackIndex), _),
+    !VPhi($VSlot(block, stackIndex)),
+    VIDom(d, $VSlot(block, stackIndex)),
+    VValue(d, val).
+
+  // Integrity checks for the minimal algorithm (all should be empty).
+  // VPhiMissingOperand and VTrivialPhiPlaced are only meaningful with PHI_PLACEMENT_MINIMAL.
+
+  // demanded slot with no value, or whose value is "undefined" (root)
+  .decl VDemandUnresolved(block: IRBlock, stackIndex: StackIndex)
+  DEBUG_OUTPUT(VDemandUnresolved)
+  VDemandUnresolved(block, stackIndex):-
+    PHIDemand(block, stackIndex),
+    !VValue($VSlot(block, stackIndex), _).
+  VDemandUnresolved(block, stackIndex):-
+    VValue($VSlot(block, stackIndex), $VRoot(_)).
+
+  // more than one value for a node
+  .decl VValueNotUnique(n: VFGNode)
+  DEBUG_OUTPUT(VValueNotUnique)
+  VValueNotUnique(n):-
+    VValue(n, v1), VValue(n, v2), v1 != v2.
+
+  // PHI with an incoming edge that has no operand (hole, or value is root)
+  .decl VPhiMissingOperand(phiBlock: IRBlock, phiIndex: StackIndex, prevBlock: IRBlock)
+  DEBUG_OUTPUT(VPhiMissingOperand)
+  VPhiMissingOperand(phiBlock, phiIndex, prevBlock):-
+    VPhi($VSlot(phiBlock, phiIndex)),
+    VFGEdgeVia(_, $VSlot(phiBlock, phiIndex), prevBlock),
+    !PHIVar_Pred(phiBlock, phiIndex, prevBlock, _).
+
+  // minimality sanity check: a placed PHI whose operands (ignoring itself) are
+  // all the same value
+  .decl VPhiOperandValue(phiBlock: IRBlock, phiIndex: StackIndex, val: VFGNode)
+  VPhiOperandValue(phiBlock, phiIndex, val):-
+    VPhi($VSlot(phiBlock, phiIndex)),
+    VFGEdgeVia(m, $VSlot(phiBlock, phiIndex), _),
+    VValue(m, val),
+    val != $VSlot(phiBlock, phiIndex).
+
+  .decl VTrivialPhiPlaced(phiBlock: IRBlock, phiIndex: StackIndex)
+  DEBUG_OUTPUT(VTrivialPhiPlaced)
+  VTrivialPhiPlaced(phiBlock, phiIndex):-
+    VPhi($VSlot(phiBlock, phiIndex)),
+    1 >= count: VPhiOperandValue(phiBlock, phiIndex, _).
+
+  /**
     Polymorphic `stackIndex` at `irblock` holds PHI variable defined in `defBlockIndex` of `defBlock`.
     Uses results of the "unfiltered" variant. If they are precise (with only one introduction point) they are used,
     otherwise it falls back to introducing a new phi variable at the same block.
@@ -1630,11 +1836,36 @@ NumberOfFunctionReturnArguments(func, n) :-
   .decl PlacementFellBack(irblock: IRBlock, stackIndex: StackIndex)
 
   /**
-    Algorithm selection: the only rules that differ between the two algorithms.
+    Algorithm selection: the only rules that differ between the algorithms.
   */
+#if defined(PHI_PLACEMENT_CFG) && defined(PHI_PLACEMENT_MINIMAL)
+#error "PHI_PLACEMENT_CFG and PHI_PLACEMENT_MINIMAL are mutually exclusive"
+#endif
+
 #ifdef PHI_PLACEMENT_CFG
   PHIVarIntroductionPointUnfiltered(block, stackIndex, ownerBlock, ownerIndex):-
     PHIOwner(block, stackIndex, ownerBlock, ownerIndex).
+#elif defined(PHI_PLACEMENT_MINIMAL)
+  // Demanded slots whose value is a PHI: the PHI lives at (phiBlock, phiIndex).
+  // Demanded slots whose value is a plain variable get no fact here; the Post*
+  // contents then carry that single variable and decompiler_output treats the
+  // use as monomorphic.
+  PHIVarIntroductionPointUnfiltered(block, stackIndex, phiBlock, phiIndex):-
+    VValue($VSlot(block, stackIndex), $VSlot(phiBlock, phiIndex)),
+    !ContractHasIRQualityIssue().
+
+  // PHI operands, one per incoming edge, computed from the VFG directly
+  // (instead of reading PostFunctionalBlockOutputContents).
+  PHIVar_Pred(phiBlock, phiIndex, prevBlock, var):-
+    VPhi($VSlot(phiBlock, phiIndex)),
+    VFGEdgeVia(m, $VSlot(phiBlock, phiIndex), prevBlock),
+    VValue(m, $VVar(var)).
+
+  PHIVar_Pred(phiBlock, phiIndex, prevBlock, operandPhiVar):-
+    VPhi($VSlot(phiBlock, phiIndex)),
+    VFGEdgeVia(m, $VSlot(phiBlock, phiIndex), prevBlock),
+    VValue(m, $VSlot(opBlock, opIndex)),
+    PHIStmtAndVariable(opBlock, opIndex, _, _, operandPhiVar).
 #else
   PHIVarUsedInBlock(irblock, stackIndex):-
     RecursivePHIVarUsedInBlock(irblock, stackIndex).
@@ -1667,11 +1898,14 @@ NumberOfFunctionReturnArguments(func, n) :-
    .plan 1:(4,3,2,1,5,6,7,8,9,10,11)
 #endif
 
+#ifndef PHI_PLACEMENT_MINIMAL
+  // Value-set and CFG algorithms: operands read from the Post* contents.
   PHIVar_Pred(defBlock, defBlockIndex, prevBlock, var):-
     PHIVarIntroductionPointUnfiltered(_, _, defBlock, defBlockIndex),
     LocalBlockEdge(prevBlock, defBlock),
     PostFunctionalBlockOutputContents(prevBlock, defBlockIndex, var),
     !ContractHasIRQualityIssue().
+#endif
 
   // For functions with imprecision, we just insert the PHI statements at the use block
   PHIVarIntroductionPointUnfiltered(irblock, stackIndex, irblock, stackIndex):-

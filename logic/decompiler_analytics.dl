@@ -523,6 +523,13 @@ Analytics_PHIMultiplePreds(defBlock, prevBlock):-
 Analytics_PHIPlacementCFG(1).
 #endif
 
+// 1 = minimal (PHI_PLACEMENT_MINIMAL).
+.decl Analytics_PHIPlacementMinimal(flag: number)
+.output Analytics_PHIPlacementMinimal
+#ifdef PHI_PLACEMENT_MINIMAL
+Analytics_PHIPlacementMinimal(1).
+#endif
+
 // PHI placement integrity checks (see PHIOwner in functions.dl): both should be empty.
 // They describe the CFG algorithm, which is computed in both configurations.
 .decl Analytics_PHIDemandWithoutOwner(block: IRBlock, stackIndex: StackIndex)
