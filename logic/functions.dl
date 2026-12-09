@@ -1623,6 +1623,14 @@ SighashIntermediate(sig, sig) :-
 IRPublicFunction(irfunc, sigHash) :-
   PublicFunctionFiltered(func, sigHash),
   Function_IRFunction(func, irfunc).
+
+/**
+  A contract without a function selector (an EIP-1167 minimal proxy, a bot that
+  decodes raw calldata) runs its entry code on every call: that code is its fallback.
+*/
+IRPublicFunction(irfunc, FALLBACK_FUNCTION_SIGHASH) :-
+  !PublicFunctionFiltered(_, _),
+  Function_IRFunction(FUNCTION_SELECTOR, irfunc).
   
 .decl PublicFunction_HighLevel(func: IRFunction, sigHashOut: symbol)
 PublicFunction_HighLevel(func, sigHashOut) :-
@@ -1652,4 +1660,5 @@ HighLevelFunctionName(irFunc, id) :-
    HighLevelFunctionInfo(id, func, _, _),
    !IRPublicFunction(irFunc, _).
 
-HighLevelFunctionName(FUNCTION_SELECTOR, "__function_selector__").
+HighLevelFunctionName(FUNCTION_SELECTOR, "__function_selector__") :-
+   !IRPublicFunction(FUNCTION_SELECTOR, _).
