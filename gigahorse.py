@@ -23,6 +23,7 @@ from typing import Any
 
 # Local project imports
 from src.common import DEFAULT_SOUFFLE_BIN, GIGAHORSE_DIR, log
+from src.out_of_ssa import OutOfSSAError, out_of_ssa_dir
 from src.runners import (
     MAIN_DECOMPILER_MAX_CONTEXT_DEPTH,
     AbstractFactGenerator,
@@ -189,6 +190,15 @@ parser.add_argument(
 )
 
 parser.add_argument(
+    "--out_of_ssa",
+    action="store_true",
+    default=False,
+    help="Translates the TAC out of SSA form (PHIs are replaced by MOVs) after decompilation and inlining,"
+    " before the clients run. Needs precise SSA recovery: otherwise the contract is left in SSA form"
+    " and Analytics_OutOfSSAFailure lists the reasons.",
+)
+
+parser.add_argument(
     "--skip_sig_resolution",
     action="store_true",
     default=False,
@@ -320,6 +330,7 @@ def analyze_contract(
             disassemble_time = 0.0
             decomp_time = 0.0
             inline_time = 0.0
+            out_of_ssa_time = 0.0
             decompiler_config = None
         else:
             start_time = time.time()
@@ -341,6 +352,16 @@ def analyze_contract(
                     raise DecompilationException()
 
             inline_time = time.time() - inline_start
+
+            out_of_ssa_start = time.time()
+            if args.out_of_ssa and decompiler_config != FactGenUsedEnum.MultiContract:
+                try:
+                    out_of_ssa_dir(out_dir)
+                except OutOfSSAError as e:
+                    log(f"{contract_name}: left in SSA form ({len(e.problems)} problems)")
+                    with open(join(out_dir, "Analytics_OutOfSSAFailure.csv"), "w") as f:
+                        f.writelines(f"{problem}\n" for problem in e.problems)
+            out_of_ssa_time = time.time() - out_of_ssa_start
 
             # end decompilation
         if exists and not args.rerun_clients:
@@ -366,6 +387,7 @@ def analyze_contract(
         analytics["disassemble_time"] = disassemble_time
         analytics["decomp_time"] = decomp_time
         analytics["inline_time"] = inline_time
+        analytics["out_of_ssa_time"] = out_of_ssa_time
         analytics["client_time"] = time.time() - client_start
         analytics["errors"] = len(errors)
         analytics["client_timeouts"] = len(timeouts)

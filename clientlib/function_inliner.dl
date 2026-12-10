@@ -281,6 +281,7 @@ inliner.In_Statement_Next(stmt, next):- Statement_Next(stmt, next).
 inliner.In_FunctionEntry(block):- FunctionEntry(block).
 inliner.In_InFunction(block, function):- InFunction(block, function).
 inliner.In_ActualReturnArgs(caller, arg, pos):- ActualReturnArgs(caller, arg, pos).
+inliner.In_PHIOperand(phi, var, pred):- PHIOperand(phi, var, pred).
 
 
 
@@ -311,3 +312,4 @@ inliner.In_ActualReturnArgs(caller, arg, pos):- ActualReturnArgs(caller, arg, po
 .output inliner.Out_FunctionEntry(IO="file", filename="IRFunctionEntry.csv", delimiter="\t")
 .output inliner.Out_InFunction(IO="file", filename="InFunction.csv", delimiter="\t")
 .output inliner.Out_ActualReturnArgs(IO="file", filename="ActualReturnArgs.csv", delimiter="\t")
+.output inliner.Out_PHIOperand(IO="file", filename="TAC_PhiOperand.csv", delimiter="\t")

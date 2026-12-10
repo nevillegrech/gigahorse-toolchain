@@ -44,6 +44,9 @@ lacks exactly one operand per CFG predecessor.
     out_of_ssa(tac)
     tac.write_dir("out_no_ssa")
 
+or, in place, `out_of_ssa_dir(".temp/my_contract/out")`. gigahorse.py runs the
+latter after decompilation and inlining when given --out_of_ssa.
+
 As a script it rewrites a decompiler output directory in place (default: the
 current directory):
 
@@ -54,6 +57,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from itertools import pairwise
+from pathlib import Path
 
 try:
     from .tac_schema import (
@@ -105,6 +109,12 @@ def _as_map(rows: list[Row]) -> dict[str, str]:
 
 class OutOfSSAError(ValueError):
     """The TAC cannot be translated out of SSA (e.g. missing PHI operands)."""
+
+    def __init__(self, problems: list[str]):
+        self.problems = problems
+        super().__init__(
+            f"cannot translate out of SSA ({len(problems)} problems):\n  " + "\n  ".join(problems)
+        )
 
 
 def phi_input_var(phi_var: str) -> str:
@@ -290,9 +300,7 @@ def _check_operands(
             if len(vars_) != 1:
                 problems.append(f"{phi}: {len(vars_)} operands from {pred}: {sorted(vars_)}")
     if problems:
-        raise OutOfSSAError(
-            f"cannot translate out of SSA ({len(problems)} problems):\n  " + "\n  ".join(problems)
-        )
+        raise OutOfSSAError(problems)
 
 
 def _address(stmt: str) -> tuple[int, ...]:
@@ -320,7 +328,7 @@ class _StatementOrder:
         self.ops = ops
         self.next = _as_map(tac[tac_statement_next])
         self.prev: dict[str, str] = {n: s for s, n in self.next.items()}
-        self.head = _as_map(tac[tac_block_head])
+        self.head: dict[str, str] = {}
         self.touched: set[str] = set()
         self.func_of = _as_map(tac[in_function])
 
@@ -335,10 +343,12 @@ class _StatementOrder:
             if func not in self.tail or _address(stmt) > _address(self.tail[func]):
                 self.tail[func] = stmt
 
-        # TAC_Block_Head is missing when a block's first EVM statement is a TAC
-        # no-op; recover it as the (non-PHI) statement with no in-block predecessor.
+        # Block heads are derived like the clients' Block_Head: the (non-PHI)
+        # statement with no predecessor in its block. TAC_Block_Head itself is not
+        # trusted: the inliner does not rewrite it, and it lacks blocks whose first
+        # EVM statement is a TAC no-op.
         for stmt, block in block_of.items():
-            if block in self.head or ops.get(stmt) == "PHI":
+            if ops.get(stmt) == "PHI":
                 continue
             p = self.prev.get(stmt)
             if p is None or block_of.get(p) != block:
@@ -434,6 +444,22 @@ class _StatementOrder:
         tac[tac_block_head] = heads + [(b, self.head[b]) for b in sorted(self.touched)]
 
 
+def out_of_ssa_dir(out_dir: str | Path) -> tuple[int, int]:
+    """Translate the decompiler output in `out_dir` out of SSA, in place.
+
+    Returns (PHIs replaced, blocks added). Leaves the files untouched if there
+    are no PHIs, or if it raises (FileNotFoundError, OutOfSSAError).
+    """
+    tac = TACRelations.from_dir(out_dir)
+    phis = sum(op == "PHI" for _, op in tac[tac_op])
+    if not phis:
+        return 0, 0
+    blocks = {b for e in tac[local_block_edge] for b in e}
+    out_of_ssa(tac)
+    tac.write_dir(out_dir)
+    return phis, len({b for e in tac[local_block_edge] for b in e} - blocks)
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
     import sys
@@ -447,15 +473,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        tac = TACRelations.from_dir(args.out_dir)
-        phis = sum(op == "PHI" for _, op in tac[tac_op])
-        blocks = {b for e in tac[local_block_edge] for b in e}
-        out_of_ssa(tac)
+        phis, new_blocks = out_of_ssa_dir(args.out_dir)
     except (FileNotFoundError, OutOfSSAError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    tac.write_dir(args.out_dir)
-    new_blocks = len({b for e in tac[local_block_edge] for b in e} - blocks)
     print(f"{args.out_dir}: replaced {phis} PHIs, added {new_blocks} blocks")
     return 0
 

@@ -568,4 +568,70 @@ FunCalledByDynamicCall(fun):-
     InBlock_OutBlock(caller, same, outCaller),
     InVar_OutVar(inVar, same, outVar).
 
+  /*
+    PHI operands (TAC_PhiOperand): `var` flows into `phi` from predecessor `pred`.
+    Kept in sync with the CFG edges produced above, so every PHI keeps one
+    operand per predecessor.
+  */
+
+  // PHI outside inlined code, operand from a predecessor that is not a call-site
+  // of an inlined function: only the operand variable may be renamed.
+  Out_PHIOperand(phi, outVar, outPred):-
+    In_PHIOperand(phi, inVar, pred),
+    InStatement_OutStatement(phi, "", phi),
+    !BlockToClone(_, _, pred, _, _),
+    InBlock_OutBlock(pred, "", outPred),
+    InVar_OutVar(inVar, "", outVar).
+
+  // PHI in the return block of an inlined call: the edge from the call-site is
+  // replaced by edges from the cloned exits of the callee (see Out_LocalBlockEdge).
+  Out_PHIOperand(phi, outVar, outExit):-
+    In_PHIOperand(phi, inVar, callerBlock),
+    InStatement_OutStatement(phi, "", phi),
+    In_Statement_Block(phi, retBlock),
+    FunctionToInline(callee),
+    In_FunctionCallReturn(callerBlock, callee, retBlock),
+    In_ValidBlock(callerBlock),
+    InlinedCallOperandFromExit(callerBlock, inVar, exitBlock, outVar),
+    InBlock_OutBlock(exitBlock, callerBlock, outExit).
+
+  /**
+    Value of `inVar` (live after the call at `callerBlock`) when leaving the
+    callee's clone through `exitBlock`.
+  */
+  .decl InlinedCallOperandFromExit(callerBlock: Block, inVar: Variable, exitBlock: Block, outVar: Variable)
+
+  // a return value of the call: the matching operand of the exit's RETURNPRIVATE
+  InlinedCallOperandFromExit(callerBlock, actualRet, exitBlock, outVar):-
+    CallToClonedFunction(callerBlock, callStmt, callee),
+    In_Statement_Defines(callStmt, actualRet, i),
+    FunctionToInline_RetStmt(callee, retStmt),
+    In_Statement_Block(retStmt, exitBlock),
+    In_Statement_Uses(retStmt, formalRet, i + 1),
+    InVar_OutVar(formalRet, callerBlock, outVar).
+
+  // any other variable is not affected by the call
+  InlinedCallOperandFromExit(callerBlock, inVar, exitBlock, outVar):-
+    In_PHIOperand(_, inVar, callerBlock),
+    CallToClonedFunction(callerBlock, callStmt, callee),
+    !In_Statement_Defines(callStmt, inVar, _),
+    Function_Exit(callee, exitBlock),
+    InVar_OutVar(inVar, "", outVar).
+
+  // PHI inside the inlined function: cloned per call-site, like everything else
+  Out_PHIOperand(outPhi, outVar, outPred):-
+    In_PHIOperand(phi, inVar, pred),
+    StatementToClone(phi, _, callerBlock, _, outPhi),
+    InBlock_OutBlock(pred, callerBlock, outPred),
+    InVar_OutVar(inVar, callerBlock, outVar).
+
+  // PHI introduced for an inlined function with multiple returns (NewPHIInfo):
+  // one operand per RETURNPRIVATE exit
+  Out_PHIOperand(phiStmt, outVar, outExit):-
+    InlinedCallNeedsPHIIntroduced(callerBlock, callStmt, _, retStmt, _, actualRet, formalRet),
+    NewPHIInfo(callerBlock, callStmt, actualRet, _, phiStmt, _, _),
+    In_Statement_Block(retStmt, exitBlock),
+    InBlock_OutBlock(exitBlock, callerBlock, outExit),
+    InVar_OutVar(formalRet, callerBlock, outVar).
+
 }

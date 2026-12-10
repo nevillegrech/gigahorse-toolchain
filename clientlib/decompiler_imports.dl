@@ -281,6 +281,13 @@ FormalReturnArgs(fn, a, pos - 1) :-
 .decl Statement_Defines(stmt: Statement, var: Variable, n: number)
 .input Statement_Defines(IO="file", filename="TAC_Def.csv", delimiter="\t")
 
+/**
+  `var` is the operand of PHI statement `phi` flowing in from predecessor block `pred`.
+  Only populated when precise SSA recovery succeeded; used for out-of-SSA translation.
+*/
+.decl PHIOperand(phi: Statement, var: Variable, pred: Block)
+.input PHIOperand(IO="file", filename="TAC_PhiOperand.csv", delimiter="\t")
+
 .decl isVariable(v: Variable)
 isVariable(x) :-
    Statement_Uses(_, x, _) ; Statement_Defines(_, x, _) ; FormalArgs(_, x, _).
