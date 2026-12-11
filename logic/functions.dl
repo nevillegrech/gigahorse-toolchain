@@ -34,6 +34,17 @@ ContextCanReachFromCallerToReturn(callCtx, caller, retCtx, retBlock, retTarget) 
   ContextCanReachFromCallerToReturn_Intermediate(callCtx, caller, retCtx, retBlock, retBlock, retTarget),
   global.BlockEdge(retCtx, retBlock, _, retTarget).
 
+/**
+  The context `calleeCtx` the callee of `caller` (under `callerCtx`) runs in, when it differs from the caller's.
+  The continuation may also be visited by the callee itself at this level, e.g. when solc shares a modifier
+  epilogue between the callee and the caller's continuation, so reaching it there does not mean we returned.
+*/
+.decl CallerCalleeContext(callerCtx: global.sens.Context, caller: Block, calleeCtx: global.sens.Context)
+CallerCalleeContext(callerCtx, caller, calleeCtx) :-
+  PotentialCallerReturnAndTarget(caller, _, _),
+  global.BlockEdge(callerCtx, caller, calleeCtx, _),
+  callerCtx != calleeCtx.
+
 .decl ContextCanReachFromCallerToReturn_Intermediate(fromCtx: global.sens.Context, caller: Block, ctx: global.sens.Context, toBlock: Block, retBlock: Block, targetBlock: Block)
 #ifdef ENABLE_LIMITSIZE
 .limitsize ContextCanReachFromCallerToReturn_Intermediate(n=LIMITSIZE_CAN_REACH_UNDER_CONTEXT)
@@ -63,12 +74,12 @@ ContextCanReachFromCallerToReturn_Intermediate(ctxFrom, caller, ctxTo, toBlock, 
   ContextCanReachFromCallerToReturn_Intermediate(ctxFrom, caller, ctxOther, otherBlock, retBlock, retTarget),
   global.BlockEdge(ctxOther, otherBlock, ctxTo, toBlock),
   // retBlock != otherBlock.
-  retBlock != otherBlock, toBlock != retTarget.
+  retBlock != otherBlock, (toBlock != retTarget ; CallerCalleeContext(ctxFrom, caller, ctxTo)).
 
 ContextCanReachFromCallerToReturn_Intermediate(ctxFrom, caller, ctxTo, toBlock, retBlock, retTarget) :-
   ContextCanReachFromCallerToReturn_Intermediate(ctxFrom, caller, ctxOther, retBlock, retBlock, retTarget),
   global.BlockEdge(ctxOther, retBlock, ctxTo, toBlock),
-  toBlock != retTarget.
+  (toBlock != retTarget ; CallerCalleeContext(ctxFrom, caller, ctxTo)).
 
 
 
