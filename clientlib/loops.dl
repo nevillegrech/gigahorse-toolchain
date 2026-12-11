@@ -301,15 +301,33 @@ LoopHasPostIterationLogic(loop, next):-
   n = count: LikelyContinueJump(loop, _, next),
   n > 1.
 
-.decl BlockInPostIterationBlock(loop: Block, postB: Block)
-BlockInPostIterationBlock(loop, next):-
+.decl PostIterationBlockCandidate(loop: Block, postB: Block)
+DEBUG_OUTPUT(PostIterationBlockCandidate)
+PostIterationBlockCandidate(loop, next):-
   LoopHasPostIterationLogic(loop, next).
 
-BlockInPostIterationBlock(loop, next):-
-  BlockInPostIterationBlock(loop, block),
+PostIterationBlockCandidate(loop, next):-
+  PostIterationBlockCandidate(loop, block),
   LocalBlockEdge(block, next),
   BlockInStructuredLoopBase(next, loop),
   !StructuredLoopBackEdge(block, loop).
+
+/**
+  A post-iteration block cannot break out of the loop (a for loop's post block cannot contain a break),
+  so the candidate is dropped if any of its blocks jumps to one of the loop's exits.
+  Exits to blocks that revert or terminate the function are fine, they are not in LoopNextBase.
+*/
+.decl PostIterationBlockExitsLoop(loop: Block, block: Block, exit: Block)
+DEBUG_OUTPUT(PostIterationBlockExitsLoop)
+PostIterationBlockExitsLoop(loop, block, exit):-
+  PostIterationBlockCandidate(loop, block),
+  LocalBlockEdge(block, exit),
+  LoopNextBase(loop, exit).
+
+.decl BlockInPostIterationBlock(loop: Block, postB: Block)
+BlockInPostIterationBlock(loop, block):-
+  PostIterationBlockCandidate(loop, block),
+  !PostIterationBlockExitsLoop(loop, _, _).
 
 .decl StatementInPostIterationBlock(loop: Block, stmt: Statement)
 StatementInPostIterationBlock(loop, stmt):-
