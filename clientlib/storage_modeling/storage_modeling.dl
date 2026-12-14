@@ -20,6 +20,7 @@
 #include "../dominators.dl"
 #include "../flows.dl"
 #include "../casts_shifts.dl"
+#include "../types.dl"
 
 #include "storage_modeling_api.dl"
 #include "data_structures.dl"
