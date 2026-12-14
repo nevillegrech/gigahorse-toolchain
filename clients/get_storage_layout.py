@@ -2,22 +2,22 @@
 import json
 import os
 
- 
-def produce_storage_layout(inferred_names: dict[str, str] | None =None):
+
+def produce_storage_layout(inferred_names: dict[str, str] | None = None):
     """
-      Reads 3 json files output by our datalog logic, performs minor transformations
-      to produce a valid (solc-compatible) storage layout json file
+    Reads 3 json files output by our datalog logic, performs minor transformations
+    to produce a valid (solc-compatible) storage layout json file
     """
     if inferred_names == None:
         inferred_names = dict()
 
     if not os.path.exists("StorageDecls.json"):
         # identify previous analysis timeout.
-        with open('inferred-storage-layout.json', 'w') as f:
+        with open("inferred-storage-layout.json", "w") as f:
             json.dump(dict(), f)
         exit(0)
 
-    storage_decls = json.load(open('StorageDecls.json', 'r'))
+    storage_decls = json.load(open("StorageDecls.json", "r"))
 
     if inferred_names is not None:
         for decl in storage_decls:
@@ -27,17 +27,16 @@ def produce_storage_layout(inferred_names: dict[str, str] | None =None):
     # print(storage_decls)
 
     # print("Type info:")
-    type_decls = json.load(open('UsedType.json', 'r'))
+    type_decls = json.load(open("UsedType.json", "r"))
 
-
-    struct_field_info = json.load(open('StructFieldTypeInfo.json', 'r'))
+    struct_field_info = json.load(open("StructFieldTypeInfo.json", "r"))
     # print("Struct field info:")
     # print(struct_field_info)
 
     struct_fields = dict()
     for entry in struct_field_info:
-        struct_id = entry['structId']
-        del entry['structId']
+        struct_id = entry["structId"]
+        del entry["structId"]
         if struct_id not in struct_fields:
             struct_fields[struct_id] = []
         struct_fields[struct_id].append(entry)
@@ -47,7 +46,6 @@ def produce_storage_layout(inferred_names: dict[str, str] | None =None):
     # print("======================================================================")
 
     # print("======================================================================")
-
 
     type_decls_filtered = dict()
     for type in type_decls:
@@ -79,7 +77,6 @@ def produce_storage_layout(inferred_names: dict[str, str] | None =None):
             del type_info["key"]
             del type_info["value"]
 
-
         type_decls_filtered[type_id] = type_info
 
         # print(type_id, type_info)
@@ -88,8 +85,9 @@ def produce_storage_layout(inferred_names: dict[str, str] | None =None):
     output["storage"] = storage_decls
     output["types"] = type_decls_filtered
 
-    with open('inferred-storage-layout.json', 'w') as f:
+    with open("inferred-storage-layout.json", "w") as f:
         json.dump(output, f)
+
 
 if __name__ == "__main__":
     produce_storage_layout()
