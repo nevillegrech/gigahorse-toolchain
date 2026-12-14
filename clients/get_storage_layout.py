@@ -8,16 +8,16 @@ def produce_storage_layout(inferred_names: dict[str, str] | None = None):
     Reads 3 json files output by our datalog logic, performs minor transformations
     to produce a valid (solc-compatible) storage layout json file
     """
-    if inferred_names == None:
-        inferred_names = dict()
+    if inferred_names is None:
+        inferred_names = {}
 
     if not os.path.exists("StorageDecls.json"):
         # identify previous analysis timeout.
         with open("inferred-storage-layout.json", "w") as f:
-            json.dump(dict(), f)
+            json.dump({}, f)
         exit(0)
 
-    storage_decls = json.load(open("StorageDecls.json", "r"))
+    storage_decls = json.load(open("StorageDecls.json"))
 
     if inferred_names is not None:
         for decl in storage_decls:
@@ -27,13 +27,13 @@ def produce_storage_layout(inferred_names: dict[str, str] | None = None):
     # print(storage_decls)
 
     # print("Type info:")
-    type_decls = json.load(open("UsedType.json", "r"))
+    type_decls = json.load(open("UsedType.json"))
 
-    struct_field_info = json.load(open("StructFieldTypeInfo.json", "r"))
+    struct_field_info = json.load(open("StructFieldTypeInfo.json"))
     # print("Struct field info:")
     # print(struct_field_info)
 
-    struct_fields = dict()
+    struct_fields = {}
     for entry in struct_field_info:
         struct_id = entry["structId"]
         del entry["structId"]
@@ -47,7 +47,7 @@ def produce_storage_layout(inferred_names: dict[str, str] | None = None):
 
     # print("======================================================================")
 
-    type_decls_filtered = dict()
+    type_decls_filtered = {}
     for type in type_decls:
         type_id = type["typeId"]
         type_info = type["typeInfo"]
@@ -81,7 +81,7 @@ def produce_storage_layout(inferred_names: dict[str, str] | None = None):
 
         # print(type_id, type_info)
 
-    output = dict()
+    output = {}
     output["storage"] = storage_decls
     output["types"] = type_decls_filtered
 
