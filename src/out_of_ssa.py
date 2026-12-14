@@ -2,6 +2,9 @@
 """
 out_of_ssa.py — Replace PHI statements in Gigahorse TAC with MOV copies.
 
+`out_of_ssa_dir` first removes redundant PHIs (`minimize_ssa`, Braun et al.'s
+algorithm), making the SSA minimal, and lists them in Analytics_RedundantPHI.csv.
+
 Cytron-style copy insertion, with one intermediate variable per PHI
 (Sreedhar et al., "Method I") so that no critical-edge splitting or
 parallel-copy sequentialization is needed. For each
@@ -61,6 +64,7 @@ from pathlib import Path
 
 try:
     from .tac_schema import (
+        ColKind,
         TACRelations,
         in_function,
         ir_function_call_return,
@@ -78,6 +82,7 @@ try:
     )
 except ImportError:  # run as a script
     from tac_schema import (  # type: ignore[no-redef]
+        ColKind,
         TACRelations,
         in_function,
         ir_function_call_return,
@@ -245,6 +250,115 @@ def out_of_ssa(tac: TACRelations) -> None:
     tac[tac_phi_operand] = []
     order.write_back(tac)
     _split_edges(tac, split_edges)
+
+
+def redundant_phis(operands: dict[str, set[str]]) -> dict[str, str]:
+    """Braun et al.'s removal of redundant PHIs (CC 2013, Sec. 3.2, Algorithm 5).
+
+    `operands` maps each PHI variable to the variables it reads. A set P of PHIs
+    is redundant if all operands of its members outside P are one value v; every
+    member is then replaced by v. Returns {removed PHI: replacement}, with
+    replacements resolved to a variable that is not removed. Independent of the
+    dominance-based placement in functions.dl, so it can check it is minimal.
+    """
+    replaced: dict[str, str] = {}
+
+    def find(v: str) -> str:
+        while v in replaced:
+            v = replaced[v]
+        return v
+
+    def remove_in(phis: set[str]) -> bool:
+        changed = False
+        # Tarjan emits an SCC after the SCCs it reads, so operands are settled first.
+        for scc in _sccs(phis, lambda p: (o for o in map(find, operands[p]) if o in phis)):
+            outer = {o for p in scc for o in map(find, operands[p]) if o not in scc}
+            if len(outer) == 1:
+                (v,) = outer
+                replaced.update((p, v) for p in scc)
+                changed = True
+            elif len(outer) > 1:
+                inner = {p for p in scc if all(find(o) in scc for o in operands[p])}
+                if inner and inner != scc:
+                    changed |= remove_in(inner)
+        return changed
+
+    while remove_in(set(operands) - set(replaced)):
+        pass
+    return {p: find(p) for p in replaced}
+
+
+def _sccs(nodes: set[str], succs) -> list[set[str]]:
+    """Strongly connected components (iterative Tarjan), successors before predecessors."""
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    out: list[set[str]] = []
+    for root in sorted(nodes):
+        if root in index:
+            continue
+        work = [(root, iter(sorted(succs(root))))]
+        index[root] = low[root] = len(index)
+        stack.append(root)
+        on_stack.add(root)
+        while work:
+            v, it = work[-1]
+            w = next(it, None)
+            if w is None:
+                work.pop()
+                if work:
+                    low[work[-1][0]] = min(low[work[-1][0]], low[v])
+                if low[v] == index[v]:
+                    scc = set()
+                    while True:
+                        x = stack.pop()
+                        on_stack.discard(x)
+                        scc.add(x)
+                        if x == v:
+                            break
+                    out.append(scc)
+            elif w not in index:
+                index[w] = low[w] = len(index)
+                stack.append(w)
+                on_stack.add(w)
+                work.append((w, iter(sorted(succs(w)))))
+            elif w in on_stack:
+                low[v] = min(low[v], index[w])
+    return out
+
+
+def minimize_ssa(tac: TACRelations) -> list[str]:
+    """Remove redundant PHIs from `tac` in place, making it minimal SSA.
+
+    Uses of a removed PHI's variable (statements, PHI operands, dynamic call
+    targets) are renamed to its replacement. Returns the removed PHI statements.
+    """
+    ops = _as_map(tac[tac_op])
+    phi_var = {s: v for s, v, _ in tac[tac_def] if ops.get(s) == "PHI"}
+    operands: dict[str, set[str]] = {v: set() for v in phi_var.values()}
+    for phi, var, _ in tac[tac_phi_operand]:
+        if phi in phi_var:
+            operands[phi_var[phi]].add(var)
+    rename = redundant_phis(operands)
+    removed = {s for s, v in phi_var.items() if v in rename}
+    if not removed:
+        return []
+    for rel in tac.loaded_relations:
+        cols = rel.columns
+        stmt_cols = [i for i, c in enumerate(cols) if c.kind == ColKind.STMT_ID]
+        var_cols = [i for i, c in enumerate(cols) if c.kind == ColKind.VAR_ID]
+        if not stmt_cols and not var_cols:
+            continue
+        rows = []
+        for row in tac[rel]:
+            if any(row[i] in removed for i in stmt_cols if i < len(row)):
+                continue
+            if rel in (tac_variable_value, tac_variable_block_value) and row[0] in rename:
+                continue
+            rows.append(tuple(rename.get(x, x) if i in var_cols else x for i, x in enumerate(row)))
+        tac[rel] = rows
+    return sorted(removed)
 
 
 def _block_addresses(tac: TACRelations) -> dict[str, str]:
@@ -444,20 +558,39 @@ class _StatementOrder:
         tac[tac_block_head] = heads + [(b, self.head[b]) for b in sorted(self.touched)]
 
 
-def out_of_ssa_dir(out_dir: str | Path) -> tuple[int, int]:
+def out_of_ssa_dir(out_dir: str | Path) -> tuple[int, int, int]:
     """Translate the decompiler output in `out_dir` out of SSA, in place.
 
-    Returns (PHIs replaced, blocks added). Leaves the files untouched if there
-    are no PHIs, or if it raises (FileNotFoundError, OutOfSSAError).
+    First removes redundant PHIs (`minimize_ssa`, for now always) and lists them
+    in Analytics_RedundantPHI.csv. Returns (redundant PHIs removed, PHIs replaced,
+    blocks added). Leaves the files untouched if there are no PHIs, or if it
+    raises (FileNotFoundError, OutOfSSAError).
     """
     tac = TACRelations.from_dir(out_dir)
+    if not any(op == "PHI" for _, op in tac[tac_op]):
+        return 0, 0, 0
+    _check_operands_of(tac)
+    removed = minimize_ssa(tac)
     phis = sum(op == "PHI" for _, op in tac[tac_op])
-    if not phis:
-        return 0, 0
     blocks = {b for e in tac[local_block_edge] for b in e}
     out_of_ssa(tac)
     tac.write_dir(out_dir)
-    return phis, len({b for e in tac[local_block_edge] for b in e} - blocks)
+    Path(out_dir, "Analytics_RedundantPHI.csv").write_text("".join(f"{s}\n" for s in removed))
+    return len(removed), phis, len({b for e in tac[local_block_edge] for b in e} - blocks)
+
+
+def _check_operands_of(tac: TACRelations) -> None:
+    """Run out_of_ssa's operand check before minimize_ssa rewrites anything."""
+    ops = _as_map(tac[tac_op])
+    phis = [s for s, op in ops.items() if op == "PHI"]
+    preds: dict[str, set[str]] = defaultdict(set)
+    for frm, to in tac[local_block_edge]:
+        preds[to].add(frm)
+    operands: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for phi, var, pred in tac[tac_phi_operand]:
+        operands[phi][pred].append(var)
+    phi_var = {s: v for s, v, _ in tac[tac_def] if ops.get(s) == "PHI"}
+    _check_operands(phis, _as_map(tac[tac_block]), preds, phi_var, operands)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -465,7 +598,7 @@ def main(argv: list[str] | None = None) -> int:
     import sys
 
     parser = argparse.ArgumentParser(
-        description="Replace PHIs with MOVs in a decompiler output directory, in place."
+        description="Remove redundant PHIs, then replace PHIs with MOVs in a decompiler output directory, in place."
     )
     parser.add_argument(
         "out_dir", nargs="?", default=".", help="decompiler output directory (default: current)"
@@ -473,11 +606,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        phis, new_blocks = out_of_ssa_dir(args.out_dir)
+        redundant, phis, new_blocks = out_of_ssa_dir(args.out_dir)
     except (FileNotFoundError, OutOfSSAError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    print(f"{args.out_dir}: replaced {phis} PHIs, added {new_blocks} blocks")
+    print(
+        f"{args.out_dir}: removed {redundant} redundant PHIs, replaced {phis} PHIs,"
+        f" added {new_blocks} blocks"
+    )
     return 0
 
 

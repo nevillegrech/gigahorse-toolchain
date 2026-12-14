@@ -194,6 +194,7 @@ parser.add_argument(
     action="store_true",
     default=False,
     help="Translates the TAC out of SSA form (PHIs are replaced by MOVs) after decompilation and inlining,"
+    " first removing redundant PHIs (minimal SSA, listed in Analytics_RedundantPHI),"
     " before the clients run. Needs precise SSA recovery: otherwise the contract is left in SSA form"
     " and Analytics_OutOfSSAFailure lists the reasons.",
 )
