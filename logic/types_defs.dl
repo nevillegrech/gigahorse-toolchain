@@ -47,7 +47,7 @@
 
 .type TACVariable <: symbol
 
-// Value-flow graph node used by the minimal PHI placement (PHI_PLACEMENT_MINIMAL, see functions.dl)
-.type VFGNode = VRoot {f: IRFunction}
-              | VSlot {b: IRBlock, i: StackIndex}
-              | VVar  {v: Variable}
+// Node of the PHI placement graph (PHI_PLACEMENT_MINIMAL) and of the PHI operand graph (PHI_PRUNE), see functions.dl
+.type PHIGraphNode = VRoot {f: IRFunction}
+                   | VSlot {b: IRBlock, i: StackIndex}
+                   | VVar  {v: Variable}

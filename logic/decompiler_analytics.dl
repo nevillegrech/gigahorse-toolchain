@@ -530,6 +530,13 @@ Analytics_PHIPlacementCFG(1).
 Analytics_PHIPlacementMinimal(1).
 #endif
 
+// 1 = CFG with pruning of redundant PHIs (PHI_PLACEMENT_CFG with PHI_PRUNE).
+.decl Analytics_PHIPruning(flag: number)
+.output Analytics_PHIPruning
+#ifdef PHI_PRUNE
+Analytics_PHIPruning(1).
+#endif
+
 // PHI placement integrity checks (see PHIOwner in functions.dl): both should be empty.
 // They describe the CFG algorithm, which is computed in both configurations.
 .decl Analytics_PHIDemandWithoutOwner(block: IRBlock, stackIndex: StackIndex)
