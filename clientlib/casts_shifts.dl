@@ -399,6 +399,21 @@ RevertEnforcesEnum(checkedVar, smallNum, checkBlock):-
   FallthroughEdge(checkBlock, revertBlock),
   ThrowBlock(revertBlock).
 
+// The same check with the branches swapped: the jump goes to the revert and the
+// code that uses checkedVar is on the fallthrough. via-IR emits the bound check of
+// a static array index this way: `if iszero(lt(i, N)) { panic_error_0x32() }`.
+// A constant index is left out: the decompiler shares one variable per constant,
+// so the fact would reach every other use of that constant.
+RevertEnforcesEnum(checkedVar, smallNum + 1, checkBlock):-
+  VarGreaterThanSmallNumber(checkedVar, smallNum, cond),
+  !BasicVariable_Value(checkedVar, _),
+  JUMPI(jumpi, _, cond),
+  Statement_Block(jumpi, checkBlock),
+  FallthroughEdge(checkBlock, okBlock),
+  LocalBlockEdge(checkBlock, revertBlock),
+  revertBlock != okBlock,
+  ThrowBlock(revertBlock).
+
 // Hack, need a better way to get PHI aliases
 RevertEnforcesEnum(checkedVarAlias, smallNum, checkBlock):-
   RevertEnforcesEnum(checkedVar, smallNum, checkBlock),
