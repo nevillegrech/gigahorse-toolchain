@@ -18,3 +18,34 @@ contract StaticArrayReadOnly {
         return table[(x >> 6) & 0x3ff];
     }
 }
+
+// A dynamic array of one-slot structs whose index is also checked against a constant, because
+// the same index reads a fixed-size array. `players[i]` is `dataStart + i`, and must stay an
+// access of the dynamic array only: reading it as a static array too gives the element a
+// second construct at offset 0.
+contract DynamicArrayWithCheckedIndex {
+    struct Player {
+        address addr;
+        bool isLoser;
+        bool withdrawn;
+    }
+
+    uint256 public round;
+    uint256[32] internal playerIndices;
+    Player[] internal players;
+
+    function enter(uint256 index) external {
+        playerIndices[players.length] = index;
+        players.push(Player(msg.sender, false, false));
+    }
+
+    function reveal(uint256 i) external returns (uint256) {
+        uint256 index = playerIndices[i];
+        Player storage player = players[i];
+        require(player.addr == msg.sender);
+        require(!player.withdrawn);
+        player.isLoser = index == 0;
+        player.withdrawn = true;
+        return index;
+    }
+}

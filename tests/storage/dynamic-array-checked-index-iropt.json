@@ -1,0 +1,6 @@
+{
+    "client_path": "clients/analytics_client.dl",
+    "gigahorse_args": ["--disable_scalable_fallback"],
+    "expected_analytics": [["Analytics_NonModeledSSTORE", 0, 0], ["Analytics_NonModeledSLOAD", 0, 0], ["Analytics_StructWithNoStringRep", 0, 0]],
+    "expected_verbatim": [["Verbatim_StructToString", "struct_\\d*\tstruct struct_\\d* \\{ address field0_0_19; bool field0_20_20; bool field0_21_21; \\}\n"]]
+}

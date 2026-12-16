@@ -174,13 +174,29 @@ Variable_StorageIndex(def, $ArrayAccessIndex(parentIndex, newIndexVar)):-
   ADDFix(_, indexVar, minusOneConstVar2, newIndexVar),
   Variable_Value(minusOneConstVar2, "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").
 
+/**
+  The base of a static array cannot be the data start of a dynamic array: `dataStart + i` is
+  an access of the dynamic array itself (elements of 1 word), already an `ArrayAccessIndex`.
+  Without this, an index that is also checked against a constant (e.g. it indexes a static
+  array elsewhere) gives the element both an array and a static array at the same offset.
+  Written as the positive cases because `Variable_StorageIndex` cannot be negated here.
+*/
+#define NOT_ARRAY_DATA_START(index) \
+  ((index = $ConstantIndex(_ndsVal), _ndsVal = _ndsVal); \
+   (index = $StaticArrayAccessIndex(_ndsPar1, _ndsSize, _ndsVar1), _ndsPar1 = _ndsPar1, _ndsSize = _ndsSize, _ndsVar1 = _ndsVar1); \
+   (index = $ArrayAccessIndex(_ndsPar2, _ndsVar2), _ndsPar2 = _ndsPar2, _ndsVar2 = _ndsVar2); \
+   (index = $MappingAccessIndex(_ndsPar3, _ndsVar3), _ndsPar3 = _ndsPar3, _ndsVar3 = _ndsVar3); \
+   (index = $OffsetIndex(_ndsPar4, _ndsOff), _ndsPar4 = _ndsPar4, _ndsOff = _ndsOff))
+
 Variable_StorageIndex(def, $StaticArrayAccessIndex(parentIndex, arraySize, checkedVar)):-
   Variable_StorageIndex(var, parentIndex),
+  NOT_ARRAY_DATA_START(parentIndex),
   ADDFix(_, var, checkedVar, def),
   RevertEnforcesEnum(checkedVar, arraySize, _).
 
 Variable_StorageIndex(def, $StaticArrayAccessIndex(parentIndex, arraySize, checkedVarDiv)):-
   Variable_StorageIndex(var, parentIndex),
+  NOT_ARRAY_DATA_START(parentIndex),
   ADDFix(_, var, checkedVarDiv, def),
   DIV(_, checkedVar, const, checkedVarDiv),
   Variable_Value(const, _),
