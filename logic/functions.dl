@@ -1370,28 +1370,21 @@ NumberOfFunctionReturnArguments(func, n) :-
   /**
     SSA LOGIC starts here
 
-    Three PHI placement algorithms live side by side. Their supporting relations
-    are always defined; a macro only selects the main rules (see "Algorithm
-    selection" below): the rules that derive PHIVarIntroductionPointUnfiltered,
-    for the value-set algorithm the recursive extension of PHIVarUsedInBlock,
-    and for the minimal algorithm PHIVar_Pred:
+    PHI placement. The default is the CFG algorithm (PHIDemand / PHIOwner,
+    described below): correct but not minimal, since it can place trivial PHIs.
+    Two alternatives, selected by macros (see "Algorithm selection" below):
 
-      - default (value sets): the original back-propagation over value sets,
-        plus recursive and front-propagation PHI insertion.
-      - PHI_PLACEMENT_CFG (CFG): PHIDemand / PHIOwner, described below.
-        Correct but not minimal (trivial PHIs).
-      - PHI_PLACEMENT_MINIMAL (minimal): iterated dominance frontiers on a
-        PHI placement graph built from PHIDemand, described below.
+      - PHI_PRUNE: the CFG algorithm, then removal of its redundant PHIs
+        (see "Pruning for the CFG algorithm" below), giving minimal SSA.
+      - PHI_PLACEMENT_MINIMAL: iterated dominance frontiers on a PHI placement
+        graph built from PHIDemand, described below. Also minimal, and gives the
+        same PHIs as PHI_PRUNE.
 
-    The CFG algorithm can also remove its redundant PHIs (see "Pruning for the CFG
-    algorithm" below), giving the same PHIs as the minimal algorithm.
-
-    Select with: ./gigahorse.py -M "PHI_PLACEMENT_CFG=" ...
-             or: ./gigahorse.py -M "PHI_PLACEMENT_CFG= PHI_PRUNE=" ...
+    Select with: ./gigahorse.py ...                             (CFG)
+             or: ./gigahorse.py -M "PHI_PRUNE=" ...
              or: ./gigahorse.py -M "PHI_PLACEMENT_MINIMAL=" ...
-    The chosen algorithm is reported by Analytics_PHIPlacementCFG and
-    Analytics_PHIPlacementMinimal, and pruning by Analytics_PHIPruning
-    (see decompiler_analytics.dl).
+    The chosen variant is reported by Analytics_PHIPlacementMinimal and
+    Analytics_PHIPruning (see decompiler_analytics.dl).
   */
   .decl PolymorphicFunctionalInputIndex(block: IRBlock, stackIndex: StackIndex)
   DEBUG_OUTPUT(PolymorphicFunctionalInputIndex)
@@ -1402,7 +1395,6 @@ NumberOfFunctionReturnArguments(func, n) :-
     var1 != var2.
 
   // Seeds: polymorphic stack indexes used by statements of the block.
-  // The value-set algorithm also adds the slots found by RecursivePHIVarUsedInBlock.
   .decl PHIVarUsedInBlock(block: IRBlock, stackIndex: StackIndex)
   DEBUG_OUTPUT(PHIVarUsedInBlock)
 
@@ -1411,118 +1403,6 @@ NumberOfFunctionReturnArguments(func, n) :-
     CheckIsStackIndex(stackIndex),
     IRStatement_Block(irstmt, irblock),
     PolymorphicFunctionalInputIndex(irblock, stackIndex).
-
-  /**
-    Value-set algorithm (original logic)
-  */
-  .decl PolymorphicFunctionalInputIndex_VarNum(block: IRBlock, stackIndex: StackIndex, varNum: number)
-  DEBUG_OUTPUT(PolymorphicFunctionalInputIndex_VarNum)
-  .decl PolymorphicFunctionalInputIndex_VarOrdSum(block: IRBlock, stackIndex: StackIndex, varSum: number)
-  DEBUG_OUTPUT(PolymorphicFunctionalInputIndex_VarOrdSum)
-
-  PolymorphicFunctionalInputIndex_VarNum(irblock, stackIndex, varNum):-
-    PolymorphicFunctionalInputIndex(irblock, stackIndex),
-    varNum = count: FunctionalBlockInputContents(irblock, stackIndex, _).
-
-  PolymorphicFunctionalInputIndex_VarOrdSum(irblock, stackIndex, varSum):-
-    PolymorphicFunctionalInputIndex(irblock, stackIndex),
-    varSum = sum ord(var): FunctionalBlockInputContents(irblock, stackIndex, var).
-
-  .decl PolymorphicFunctionalOutputIndex(block: IRBlock, stackIndex: StackIndex)
-  DEBUG_OUTPUT(PolymorphicFunctionalOutputIndex)
-  .decl PolymorphicFunctionalOutputIndex_VarNum(block: IRBlock, stackIndex: StackIndex, varNum: number)
-  DEBUG_OUTPUT(PolymorphicFunctionalOutputIndex_VarNum)
-  .decl PolymorphicFunctionalOutputIndex_VarOrdSum(block: IRBlock, stackIndex: StackIndex, varSum: number)
-  DEBUG_OUTPUT(PolymorphicFunctionalOutputIndex_VarOrdSum)
-
-  PolymorphicFunctionalOutputIndex(irblock, stackIndex):-
-    FunctionalBlockOutputContents(irblock, stackIndex, var1),
-    FunctionalBlockOutputContents(irblock, stackIndex, var2),
-    var1 != var2.
-
-  PolymorphicFunctionalOutputIndex_VarNum(irblock, stackIndex, varNum):-
-    PolymorphicFunctionalOutputIndex(irblock, stackIndex),
-    varNum = count: FunctionalBlockOutputContents(irblock, stackIndex, _).
-
-  PolymorphicFunctionalOutputIndex_VarOrdSum(irblock, stackIndex, varSum):-
-    PolymorphicFunctionalOutputIndex(irblock, stackIndex),
-    varSum = sum ord(var): FunctionalBlockOutputContents(irblock, stackIndex, var).
-
-  // only the phi vars discovered by the recursive analysis
-  .decl RecursivePHIVarUsedInBlock(block: IRBlock, stackIndex: StackIndex)
-  DEBUG_OUTPUT(RecursivePHIVarUsedInBlock)
-
-  .decl PHIVarUsedInBlockFullyBackpropagatesTo(block: IRBlock, stackIndex: StackIndex, prevBlock: IRBlock, prevIndex: StackIndex)
-  DEBUG_OUTPUT(PHIVarUsedInBlockFullyBackpropagatesTo)
-  PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, irblock, stackIndex):-
-    PHIVarUsedInBlock(irblock, stackIndex),
-    !ContractHasIRQualityIssue(). // optimization: Skip computing this potentially expensive relation when it will never be used
-
-  PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, prevBlock, prevIndex):-
-    PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, tmpBlock, tmpIndex),
-    PolymorphicFunctionalInputIndex_VarNum(tmpBlock, tmpIndex, varNum),
-    PolymorphicFunctionalInputIndex_VarOrdSum(tmpBlock, tmpIndex, varSum),
-    LocalBlockEdge(prevBlock, tmpBlock),
-    PolymorphicFunctionalOutputIndex_VarNum(prevBlock, tmpIndex, varNum),
-    PolymorphicFunctionalOutputIndex_VarOrdSum(prevBlock, tmpIndex, varSum),
-    FunctionalBlockOutLocalStackContents(prevBlock, tmpIndex, prevIndex),
-    PolymorphicFunctionalInputIndex_VarNum(prevBlock, prevIndex, varNum),
-    PolymorphicFunctionalInputIndex_VarOrdSum(prevBlock, prevIndex, varSum).
-    // !Dominates(tmpBlock, prevBlock).
-
-  .decl PHIVarUsedInBlockStopsPropagatingAt(block: IRBlock, stackIndex: StackIndex, stopBlock: IRBlock, stopIndex: StackIndex)
-  DEBUG_OUTPUT(PHIVarUsedInBlockStopsPropagatingAt)
-
-  PHIVarUsedInBlockStopsPropagatingAt(block, stackIndex, stopBlock, stopIndex):-
-    PHIVarUsedInBlockFullyBackpropagatesTo(block, stackIndex, stopBlock, stopIndex),
-    LocalBlockEdge(prevBlock, stopBlock),
-    !PolymorphicFunctionalOutputIndex(prevBlock, stopIndex).
-
-  /**
-    Recursively introduce phi vars when more than 3 original vars are unified in multiple "stages".
-  */
-  RecursivePHIVarUsedInBlock(prevBlock, as(prevIndex, StackIndex)),
-  PHIVarUsedInBlockStopsPropagatingAt(block, stackIndex, stopBlock, stopIndex):-
-    PHIVarUsedInBlockFullyBackpropagatesTo(block, stackIndex, stopBlock, stopIndex),
-    PolymorphicFunctionalInputIndex_VarNum(stopBlock, stopIndex, varNum),
-    LocalBlockEdge(prevBlock, stopBlock),
-    PolymorphicFunctionalOutputIndex_VarNum(prevBlock, stopIndex, otherVarNum),
-    varNum != otherVarNum,
-    FunctionalBlockOutLocalStackContents(prevBlock, stopIndex, prevIndex).
-
-  /**
-    The following code is meant to place new phi nodes (aka new PHIVarIntroductionPointUnfiltered facts)
-    in places where our basic addition criteria (back-propagating polymorphic index stops) does not fire.
-    This can happen in loops with complex data flow and variable update patterns.
-    (example: function processRouteInternal/0xe67 in 0xf2614A233c7C3e7f08b1F887Ba133a13f1eb2c55)
-    Due to recursion, all previous blocks of 0x1017 have all values propgated in the relevant polymorphic index.
-    However we can detect that, different newly introduced phi variables are front propagated into that index,
-    and therefore the phi node is needed to maintain program semantics.
-    The current logic is hacky. Will refine it.
-  */
-  .decl PHIVarFrontPropagatesTo(defBlock: IRBlock, defIndex: StackIndex, phivar: Variable, currBlock: IRBlock, currIndex: StackIndex)
-  DEBUG_OUTPUT(PHIVarFrontPropagatesTo)
-  .decl PHIVarFrontPropagatesToPrevOfDivBlock(defBlock: IRBlock, defIndex: StackIndex, phivar: Variable, currBlock: IRBlock, currIndex: StackIndex)
-  DEBUG_OUTPUT(PHIVarFrontPropagatesToPrevOfDivBlock)
-
-  PHIVarFrontPropagatesTo(defBlock, phiIndex, phiVar, defBlock, phiIndex):-
-    PHIStmtAndVariable(defBlock, phiIndex, _, _, phiVar).
-
-  PHIVarFrontPropagatesTo(defBlock, phiIndex, phiVar, nextBlock, nextIndex):-
-    PHIVarFrontPropagatesTo(defBlock, phiIndex, phiVar, currBlock, currIndex),
-    LocalBlockEdge(currBlock, nextBlock),
-    FunctionalBlockOutLocalStackContents(currBlock, nextIndex, currIndex),
-    !Dominates(nextBlock, currBlock).
-    // 1 = count: LocalBlockEdge(_, nextBlock).
-
-  .decl PrevOfDivergenceBlock(block: IRBlock)
-  PrevOfDivergenceBlock(prevBlock1):-
-    LocalBlockEdge(prevBlock1, joinBlock),
-    LocalBlockEdge(prevBlock2, joinBlock), prevBlock1 != prevBlock2.
-
-  PHIVarFrontPropagatesToPrevOfDivBlock(defBlock, phiIndex, phiVar, currBlock, currIndex):-
-    PHIVarFrontPropagatesTo(defBlock, phiIndex, phiVar, currBlock, currIndex),
-    PrevOfDivergenceBlock(currBlock).
 
   /**
     CFG algorithm
@@ -1540,8 +1420,8 @@ NumberOfFunctionReturnArguments(func, n) :-
     equality is never used to identify values.
 
     The result is correct but not minimal: joins where every incoming edge
-    carries the same value get a trivial PHI (e.g. phi(x1, x1)). Remove those in
-    a post-pass (Braun et al.'s tryRemoveTrivialPhi) if needed.
+    carries the same value get a trivial PHI (e.g. phi(x1, x1)). PHI_PRUNE
+    removes them (see "Pruning for the CFG algorithm" below).
   */
   .decl SSAJoinBlock(block: IRBlock)
   SSAJoinBlock(block):-
@@ -1811,7 +1691,7 @@ NumberOfFunctionReturnArguments(func, n) :-
     1 >= count: MinimalPHIOperandValue(phiBlock, phiIndex, _).
 
   /**
-    Pruning for the CFG algorithm (PHI_PLACEMENT_CFG with PHI_PRUNE): removes every
+    Pruning for the CFG algorithm (PHI_PRUNE): removes every
     redundant PHI, i.e. minimal SSA, the result of Braun et al.'s SCC-based removal.
     Works on the graph of PHI owners (PHIOwner) and the variables they read, and keeps
     a PHI exactly when its owner is in the iterated dominance frontier of the variables.
@@ -1964,26 +1844,11 @@ NumberOfFunctionReturnArguments(func, n) :-
   /**
     Algorithm selection: the only rules that differ between the algorithms.
   */
-#if defined(PHI_PLACEMENT_CFG) && defined(PHI_PLACEMENT_MINIMAL)
-#error "PHI_PLACEMENT_CFG and PHI_PLACEMENT_MINIMAL are mutually exclusive"
+#if defined(PHI_PRUNE) && defined(PHI_PLACEMENT_MINIMAL)
+#error "PHI_PRUNE and PHI_PLACEMENT_MINIMAL are mutually exclusive"
 #endif
 
-#if defined(PHI_PRUNE) && !defined(PHI_PLACEMENT_CFG)
-#error "PHI_PRUNE needs PHI_PLACEMENT_CFG"
-#endif
-
-#ifdef PHI_PLACEMENT_CFG
-#ifdef PHI_PRUNE
-  // Only the owners that are kept PHIs; a slot whose owner's value is a variable gets
-  // no fact, so the Post* contents carry that variable through the removed PHI.
-  PHIVarIntroductionPointUnfiltered(block, stackIndex, phiBlock, phiIndex):-
-    PHIOwner(block, stackIndex, ownerBlock, ownerIndex),
-    PrunedPHIValue($VSlot(ownerBlock, ownerIndex), $VSlot(phiBlock, phiIndex)).
-#else
-  PHIVarIntroductionPointUnfiltered(block, stackIndex, ownerBlock, ownerIndex):-
-    PHIOwner(block, stackIndex, ownerBlock, ownerIndex).
-#endif
-#elif defined(PHI_PLACEMENT_MINIMAL)
+#ifdef PHI_PLACEMENT_MINIMAL
   // Demanded slots whose value is a PHI: the PHI lives at (phiBlock, phiIndex).
   // Demanded slots whose value is a plain variable get no fact here; the Post*
   // contents then carry that single variable and decompiler_output treats the
@@ -2005,39 +1870,18 @@ NumberOfFunctionReturnArguments(func, n) :-
     MinimalPHIValue(m, $VSlot(opBlock, opIndex)),
     PHIStmtAndVariable(opBlock, opIndex, _, _, operandPhiVar).
 #else
-  PHIVarUsedInBlock(irblock, stackIndex):-
-    RecursivePHIVarUsedInBlock(irblock, stackIndex).
-
-  // main rule: add introduction point when a (non-dominated) previous block does not include
-  PHIVarIntroductionPointUnfiltered(irblock, stackIndex, defBlock, defBlockIndex):-
-    PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, defBlock, defBlockIndex),
-    LocalBlockEdge(prevBlock, defBlock),
-    // !Dominates(defBlock, prevBlock),
-    !ContractHasIRQualityIssue(),
-    !PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, prevBlock, _).
-
-  PHIVarIntroductionPointUnfiltered(irblock, stackIndex, defBlock, defBlockIndex):-
-    PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, defBlock, defBlockIndex),
-    !ContractHasIRQualityIssue(),
-    IRFunctionEntry(defBlock).
-
-  PHIVarIntroductionPointUnfiltered(joinBlock, joinIndex, joinBlock, joinIndex):-
-   PHIVarFrontPropagatesToPrevOfDivBlock(defBlock1, defIndex1, phiVar1, prevBlock1, prevIndex1),
-   LocalBlockEdge(prevBlock1, joinBlock),
-   LocalBlockEdge(prevBlock2, joinBlock), prevBlock1 != prevBlock2,
-   PHIVarFrontPropagatesToPrevOfDivBlock(defBlock2, defIndex2, phiVar2, prevBlock2, prevIndex2), phiVar2 != phiVar1,
-   FunctionalBlockOutLocalStackContents(prevBlock1, joinIndex, prevIndex1),
-   FunctionalBlockOutLocalStackContents(prevBlock2, joinIndex, prevIndex2),
-   PolymorphicFunctionalInputIndex_VarOrdSum(joinBlock, joinIndex, varSum),
-   PolymorphicFunctionalInputIndex_VarOrdSum(defBlock1, defIndex1, varSum),
-   PolymorphicFunctionalInputIndex_VarOrdSum(defBlock2, defIndex2, varSum),
-   PolymorphicFunctionalInputIndex_VarOrdSum(prevBlock1, prevIndex1, varSum),
-   PolymorphicFunctionalInputIndex_VarOrdSum(prevBlock2, prevIndex2, varSum).
-   .plan 1:(4,3,2,1,5,6,7,8,9,10,11)
+#ifdef PHI_PRUNE
+  // Only the owners that are kept PHIs; a slot whose owner's value is a variable gets
+  // no fact, so the Post* contents carry that variable through the removed PHI.
+  PHIVarIntroductionPointUnfiltered(block, stackIndex, phiBlock, phiIndex):-
+    PHIOwner(block, stackIndex, ownerBlock, ownerIndex),
+    PrunedPHIValue($VSlot(ownerBlock, ownerIndex), $VSlot(phiBlock, phiIndex)).
+#else
+  PHIVarIntroductionPointUnfiltered(block, stackIndex, ownerBlock, ownerIndex):-
+    PHIOwner(block, stackIndex, ownerBlock, ownerIndex).
 #endif
 
-#ifndef PHI_PLACEMENT_MINIMAL
-  // Value-set and CFG algorithms: operands read from the Post* contents.
+  // CFG algorithm (with or without pruning): operands read from the Post* contents.
   PHIVar_Pred(defBlock, defBlockIndex, prevBlock, var):-
     PHIVarIntroductionPointUnfiltered(_, _, defBlock, defBlockIndex),
     LocalBlockEdge(prevBlock, defBlock),
@@ -2052,7 +1896,8 @@ NumberOfFunctionReturnArguments(func, n) :-
 
   PlacementFellBack(irblock, stackIndex),
   PHIVarIntroductionPoint(irblock, stackIndex, irblock, stackIndex):-
-    PHIVarUsedInBlockFullyBackpropagatesTo(irblock, stackIndex, irblock, stackIndex),
+    PHIVarUsedInBlock(irblock, stackIndex),
+    !ContractHasIRQualityIssue(),
     1 != count: PHIVarIntroductionPointUnfiltered(irblock, stackIndex, _, _).
 
   PHIVarIntroductionPoint(irblock, stackIndex, defBlock, defBlockIndex):-
