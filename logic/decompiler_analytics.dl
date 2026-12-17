@@ -445,7 +445,7 @@ Analytics_UnknownOperand(stmt) :-
    TAC_Op(stmt, opcode),
    OpcodePopWords(opcode, words),
    IsStackIndexLessThan(n, words),
-   !firstFunctional.FunctionalStatement_Uses_Local(stmt, _, n).
+   !functional.FunctionalStatement_Uses_Local(stmt, _, n).
 
 .decl ReachableStatement(stmt: IRStatement)
 ReachableStatement(stmt) :-
@@ -487,33 +487,33 @@ Analytics_PHIStmt(phi):-
 .output Analytics_MissingPHIStatement
 
 Analytics_MissingPHIStatement(irblock, stackIndex):-
-  lastFunctional.PHIVarUsedInBlock(irblock, stackIndex),
-  !lastFunctional.PHIVarIntroductionPoint(irblock, stackIndex, _, _).
+  functional.PHIVarUsedInBlock(irblock, stackIndex),
+  !functional.PHIVarIntroductionPoint(irblock, stackIndex, _, _).
 
 .decl Analytics_MultiplePHIStatements(block: IRBlock, stackIndex: StackIndex)
 .output Analytics_MultiplePHIStatements
 
 Analytics_MultiplePHIStatements(irblock, stackIndex):-
-  lastFunctional.PHIVarUsedInBlock(irblock, stackIndex),
-  x = count: lastFunctional.PHIVarIntroductionPoint(irblock, stackIndex, _, _), x > 1.
+  functional.PHIVarUsedInBlock(irblock, stackIndex),
+  x = count: functional.PHIVarIntroductionPoint(irblock, stackIndex, _, _), x > 1.
 
 .decl Analytics_PHIPredMissing(intrBlock: IRBlock, prev: IRBlock)
 .output Analytics_PHIPredMissing
 
 Analytics_PHIPredMissing(defBlock, prevBlock):-
-  lastFunctional.PHIVarIntroductionPointUnfiltered(_, _, defBlock, defBlockIndex),
+  functional.PHIVarIntroductionPointUnfiltered(_, _, defBlock, defBlockIndex),
   LocalBlockEdge(prevBlock, defBlock),
   !ContractHasIRQualityIssue(),
-  !lastFunctional.PHIVar_Pred(defBlock, defBlockIndex, prevBlock, _).
+  !functional.PHIVar_Pred(defBlock, defBlockIndex, prevBlock, _).
 
 .decl Analytics_PHIMultiplePreds(intrBlock: IRBlock, prev: IRBlock)
 .output Analytics_PHIMultiplePreds
 
 Analytics_PHIMultiplePreds(defBlock, prevBlock):-
-  lastFunctional.PHIVarIntroductionPointUnfiltered(_, _, defBlock, defBlockIndex),
+  functional.PHIVarIntroductionPointUnfiltered(_, _, defBlock, defBlockIndex),
   LocalBlockEdge(prevBlock, defBlock),
-  lastFunctional.PHIVar_Pred(defBlock, defBlockIndex, prevBlock, pred1),
-  lastFunctional.PHIVar_Pred(defBlock, defBlockIndex, prevBlock, pred2), pred1 != pred2.
+  functional.PHIVar_Pred(defBlock, defBlockIndex, prevBlock, pred1),
+  functional.PHIVar_Pred(defBlock, defBlockIndex, prevBlock, pred2), pred1 != pred2.
 
 // Which PHI placement algorithm was used: 1 = CFG (PHI_PLACEMENT_CFG), 0 = value sets.
 .decl Analytics_PHIPlacementCFG(flag: number)
@@ -543,13 +543,13 @@ Analytics_PHIPruning(1).
 .output Analytics_PHIDemandWithoutOwner
 
 Analytics_PHIDemandWithoutOwner(block, stackIndex):-
-  lastFunctional.PHIDemandWithoutOwner(block, stackIndex).
+  functional.PHIDemandWithoutOwner(block, stackIndex).
 
 .decl Analytics_PHIDemandWithManyOwners(block: IRBlock, stackIndex: StackIndex)
 .output Analytics_PHIDemandWithManyOwners
 
 Analytics_PHIDemandWithManyOwners(block, stackIndex):-
-  lastFunctional.PHIDemandWithManyOwners(block, stackIndex).
+  functional.PHIDemandWithManyOwners(block, stackIndex).
 
 /**
   Mostly obscure metrics after this point.
@@ -635,18 +635,18 @@ Analytics_MissingEdgeInTAC(irBlock):-
 
 Analytics_DataFlowImprecision(fun):-
   PHILocation(block, stackIndex, _),
-  lastFunctional.PostFunctionalBlockInputContents(block, stackIndex, var),
-  lastFunctional.PostFunctionalBlockInputContents(block, stackIndex, otherVar),
-  lastFunctional.FunctionArgument(fun, _, var),
-  lastFunctional.FunctionArgument(fun, _, otherVar),
+  functional.PostFunctionalBlockInputContents(block, stackIndex, var),
+  functional.PostFunctionalBlockInputContents(block, stackIndex, otherVar),
+  functional.FunctionArgument(fun, _, var),
+  functional.FunctionArgument(fun, _, otherVar),
   var != otherVar.
 
 Analytics_DataFlowImprecision(fun):-
   PHILocation(block, stackIndex, _),
-  lastFunctional.PostFunctionalBlockInputContents(block, stackIndex, var),
-  lastFunctional.PostFunctionalBlockInputContents(block, stackIndex, otherVar),
-  lastFunctional.FunctionalStatement_Defines(stmt, var, _),
-  lastFunctional.FunctionalStatement_Defines(otherStmt, otherVar, _),
+  functional.PostFunctionalBlockInputContents(block, stackIndex, var),
+  functional.PostFunctionalBlockInputContents(block, stackIndex, otherVar),
+  functional.FunctionalStatement_Defines(stmt, var, _),
+  functional.FunctionalStatement_Defines(otherStmt, otherVar, _),
   IRStatement_Block(stmt, block),
   IRStatement_Block(otherStmt, block),
   IRInFunction(block, fun),
@@ -655,6 +655,6 @@ Analytics_DataFlowImprecision(fun):-
 Analytics_DataFlowImprecision(fun):-
   TAC_Op(ret, "RETURNPRIVATE"),
   TAC_Use(ret, targetRep, 0),
-  lastFunctional.FunctionArgument(fun, _, target),
-  lastFunctional.PHIVar_Pred(_, _, _, target),
-  lastFunctional.Variable_String(target, targetRep).
+  functional.FunctionArgument(fun, _, target),
+  functional.PHIVar_Pred(_, _, _, target),
+  functional.Variable_String(target, targetRep).

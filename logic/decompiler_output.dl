@@ -22,7 +22,7 @@ GlobalEntryBlock("0x0").
 
 FunctionalBlock_Uses_Local(block, as(stackIndex, StackIndex)) :-
   IRStatement_Block(stmt, block),
-  lastFunctional.FunctionalStatement_Uses_Local(stmt, stackIndex, _),
+  functional.FunctionalStatement_Uses_Local(stmt, stackIndex, _),
   CheckIsStackIndex(stackIndex).
 
 /**
@@ -31,24 +31,24 @@ FunctionalBlock_Uses_Local(block, as(stackIndex, StackIndex)) :-
 .decl PolymorphicStackIndex(block: IRBlock, stackIndex: StackIndex)
 PolymorphicStackIndex(block, stackIndex) :-
   FunctionalBlock_Uses_Local(block, stackIndex),
-  lastFunctional.PostFunctionalBlockInputContents(block, stackIndex, var1),
-  lastFunctional.PostFunctionalBlockInputContents(block, stackIndex, var2),
+  functional.PostFunctionalBlockInputContents(block, stackIndex, var1),
+  functional.PostFunctionalBlockInputContents(block, stackIndex, var2),
   var1 != var2.
 
 /**
   Phi instructions introduced at the dominance frontier.
-  We use `lastFunctional.PHIVarIntroductionPoint` to approximate that and match the
+  We use `functional.PHIVarIntroductionPoint` to approximate that and match the
   `PolymorphicStackIndex` facts.
 */
 .decl PHILocation(block: IRBlock, stackIndex: StackIndex, newVarSymbol: IRStatement)
 DEBUG_OUTPUT(PHILocation)
 PHILocation(defBlock, defBlockIndex, cat(cat(defBlock, "_"), defBlockIndexHex)) :-
    PolymorphicStackIndex(block, stackIndex),
-   lastFunctional.PHIVarIntroductionPointUnfiltered(block, stackIndex, defBlock, defBlockIndex),
+   functional.PHIVarIntroductionPointUnfiltered(block, stackIndex, defBlock, defBlockIndex),
    defBlockIndexHex = @number_to_hex(defBlockIndex).
 
 PHILocation(defBlock, defIndex, phiStmt) :-
-   lastFunctional.PHIStmtAndVariable(defBlock, defIndex, phiStmt, _, phiVar).
+   functional.PHIStmtAndVariable(defBlock, defIndex, phiStmt, _, phiVar).
 
 
 // Final decompiler outputs
@@ -87,16 +87,12 @@ SHA3Decompositions(a, b, c, d) :- SHA3Decompositions(a, b, c, d).
 /// basic block labels! Don't up
 
 TAC_Variable_BlockValue(as(tacvar,TACVariable), irvalue) :-
-  lastFunctional.FunctionalStatement_Defines(stmt, var, _),
-  lastFunctional.Variable_Stmt_String(var, stmt, tacvar),
-  lastLocal.Variable_Value(var, value),
+  functional.FunctionalStatement_Defines(stmt, var, _),
+  functional.Variable_Stmt_String(var, stmt, tacvar),
+  postTrans.Variable_Value(var, value),
   StatementAndBlockInSameFunction(stmt, as(value, symbol), irvalue),
    // value matches address of block
    STARTSWITH(value, "0x").
-
-TAC_Variable_BlockValue(lVar, value):-
-  TAC_Variable_BlockValue(rVar, value),
-  SimpleAssignment(_, lVar, rVar).
 
 .decl StatementAndBlockInSameFunction(stmt: IRStatement, block: Block, irblock: IRBlock)
 StatementAndBlockInSameFunction(stmt, block, irblock) :-
@@ -106,14 +102,10 @@ StatementAndBlockInSameFunction(stmt, block, irblock) :-
 
 // Normal variable
 TAC_Variable_Value(as(tacvar, TACVariable), value) :-
-   lastFunctional.FunctionalStatement_Defines(stmt, var, _),
-   lastFunctional.Variable_Stmt_String(var, stmt, tacvar),
-   lastLocal.Variable_Value(var, value),
+   functional.FunctionalStatement_Defines(stmt, var, _),
+   functional.Variable_Stmt_String(var, stmt, tacvar),
+   postTrans.Variable_Value(var, value),
    STARTSWITH(value, "0x").
-
-TAC_Variable_Value(lVar, value):-
-  TAC_Variable_Value(rVar, value),
-  SimpleAssignment(_, lVar, rVar).
 
 /**
   __HACK__ to get around the patterns produced by the new `--via-ir` compilation pipeline.
@@ -141,145 +133,135 @@ TAC_Variable_Value(formalArg, value):-
 // Non-nop instructions
 TAC_Stmt(irstmt) :-
   Statement_IRStatement(stmt, _, irstmt),
-  lastLocal.ValidStatement(stmt),
+  postTrans.ValidStatement(stmt),
   !DeadStmt(irstmt),
   !IRTACNOP(irstmt).
 
 TAC_Op(irstmt, op) :-
    IRStatement_Opcode(irstmt, op),
    Statement_IRStatement(stmt, _, irstmt),
-   lastLocal.ValidStatement(stmt),
+   postTrans.ValidStatement(stmt),
    !DeadStmt(irstmt),
    !IRTACNOP(irstmt),
    !OpcodeIsDup(op),
    !OpcodeIsSwap(op),
-   !lastLocal.PushValue(stmt, _),
-   !lastLocal.PC(stmt),
-   !lastLocal.PUSH0(stmt),
-   !lastLocal.INVALID(stmt).
+   !postTrans.PushValue(stmt, _),
+   !postTrans.PC(stmt),
+   !postTrans.PUSH0(stmt),
+   !postTrans.INVALID(stmt).
 
 TAC_Op(irstmt, "CONST") :-
    Statement_IRStatement(stmt, _, irstmt),
    (
-    lastLocal.PushValue(stmt, _);
-    lastLocal.PC(stmt);
-    lastLocal.PUSH0(stmt)
+    postTrans.PushValue(stmt, _);
+    postTrans.PC(stmt);
+    postTrans.PUSH0(stmt)
   ).
-
-TAC_Op(irstmt, "MOV") :-
-   IRStatement_Opcode(irstmt, op),
-   OpcodeIsDup(op),
-   !IRTACNOP(irstmt).
-
-TAC_Op(irstmt, "MOV2") :-
-   IRStatement_Opcode(irstmt, op),
-   OpcodeIsSwap(op),
-   !IRTACNOP(irstmt).
 
 
 
 TAC_Op(irstmt, "THROW") :-
    Statement_IRStatement(stmt, _, irstmt),
-   lastLocal.INVALID(stmt).
+   postTrans.INVALID(stmt).
 
 // Phi instructions
 TAC_Def(stmt, as(var_rep, TACVariable), 0),
 TAC_Stmt(stmt),
 TAC_Op(stmt, "PHI") :-
    PHILocation(_, _, stmt),
-   lastFunctional.FunctionalStatement_Defines(stmt, var, _),
+   functional.FunctionalStatement_Defines(stmt, var, _),
    TAC_Block(stmt, block),
-   lastFunctional.Variable_Block_String(var, block, var_rep).
+   functional.Variable_Block_String(var, block, var_rep).
 
 // Non-phi, non-call variable id same as stmt it is defined in
 TAC_Def(stmt, tac_var, n) :-
-   lastFunctional.FunctionalStatement_Defines(stmt, var, n),
-   lastFunctional.Variable_Stmt_String(var, stmt, var_rep),
+   functional.FunctionalStatement_Defines(stmt, var, n),
+   functional.Variable_Stmt_String(var, stmt, var_rep),
    tac_var = as(var_rep, TACVariable).
 
 // Case 1: Uses locally defined variable
 TAC_Use(stmt, as(var_rep, TACVariable), n) :-
-  lastFunctional.FunctionalStatement_Uses_Local(stmt, var, n),
+  functional.FunctionalStatement_Uses_Local(stmt, var, n),
   CheckIsVariable(var),
-  lastFunctional.Variable_Stmt_String(var, stmt, var_rep).
+  functional.Variable_Stmt_String(var, stmt, var_rep).
 
 // Case 2: Uses monomorphic global var
 // Using the block in which the var is defined,
 // Fixes cases where a stmt in a cloned block is using
 // a variable defined in a non cloned block
 TAC_Use(stmt, as(var_rep, TACVariable), n) :-
-  lastFunctional.FunctionalStatement_Uses_Local(stmt, stackIndex, n),
+  functional.FunctionalStatement_Uses_Local(stmt, stackIndex, n),
   CheckIsStackIndex(stackIndex),
   TAC_Block(stmt, block),
   IRInFunction(block, fun),
   !PolymorphicStackIndex(block, stackIndex),
-  lastFunctional.PostFunctionalBlockInputContents(block, stackIndex, var),
-  lastFunctional.FunctionalStatement_Defines(defstmt, var, _),
-//   !lastFunctional.PHIStmtAndVariable(_, _, defstmt, var),
+  functional.PostFunctionalBlockInputContents(block, stackIndex, var),
+  functional.FunctionalStatement_Defines(defstmt, var, _),
+//   !functional.PHIStmtAndVariable(_, _, defstmt, var),
   TAC_Block(defstmt, defBlock),
   IRInFunction(defBlock, fun),
-  lastFunctional.Variable_Block_String(var, defBlock, var_rep).
+  functional.Variable_Block_String(var, defBlock, var_rep).
 
 // // case 2.0.1
 // TAC_Use(stmt, as(var_rep, TACVariable), n) :-
-//   lastFunctional.FunctionalStatement_Uses_Local(stmt, stackIndex, n),
+//   functional.FunctionalStatement_Uses_Local(stmt, stackIndex, n),
 //   CheckIsStackIndex(stackIndex),
 //   TAC_Block(stmt, block),
 //   IRInFunction(block, fun),
 //   !PolymorphicStackIndex(block, stackIndex),
-//   lastFunctional.PostFunctionalBlockInputContents(block, stackIndex, var),
-//   lastFunctional.FunctionalStatement_Defines(defstmt, var, _),
-//   lastFunctional.PHIStmtAndVariable(defBlock, _, defstmt, var),
+//   functional.PostFunctionalBlockInputContents(block, stackIndex, var),
+//   functional.FunctionalStatement_Defines(defstmt, var, _),
+//   functional.PHIStmtAndVariable(defBlock, _, defstmt, var),
 //   TAC_Block(defstmt, defBlock),
 //   IRInFunction(defBlock, fun),
-//   lastFunctional.Variable_String(var, var_rep).
+//   functional.Variable_String(var, var_rep).
 
 //Case 2.1: Uses arg(like the above case, but not defined)
 TAC_Use(stmt, as(var_rep, TACVariable), n) :-
-  lastFunctional.FunctionalStatement_Uses_Local(stmt, stackIndex, n),
+  functional.FunctionalStatement_Uses_Local(stmt, stackIndex, n),
   CheckIsStackIndex(stackIndex),
   TAC_Block(stmt, block),
   !PolymorphicStackIndex(block, stackIndex),
-  lastFunctional.PostFunctionalBlockInputContents(block, stackIndex, var),
-  lastFunctional.FunctionArgument(_, _, var),
-  lastFunctional.Variable_String(var, var_rep).
+  functional.PostFunctionalBlockInputContents(block, stackIndex, var),
+  functional.FunctionArgument(_, _, var),
+  functional.Variable_String(var, var_rep).
 
 
 // Case 3: Is a PHI statement
 TAC_Use(phiStmt, as(var_rep, TACVariable), -1) :-
   PHILocation(block, stackIndex, phiStmt),
-  !lastFunctional.PHIVar_Pred(block, stackIndex, _, _),
-  lastFunctional.PostFunctionalBlockInputContents(block, stackIndex, var),
+  !functional.PHIVar_Pred(block, stackIndex, _, _),
+  functional.PostFunctionalBlockInputContents(block, stackIndex, var),
   IRInFunction(block, fun),
-  lastFunctional.FunctionalStatement_Defines(defstmt, var, _),
+  functional.FunctionalStatement_Defines(defstmt, var, _),
   TAC_Block(defstmt, defBlock),
   IRInFunction(defBlock, fun),
-  lastFunctional.Variable_Block_String(var, defBlock, var_rep).
+  functional.Variable_Block_String(var, defBlock, var_rep).
 
 // Case 3.1: Phis using args
 TAC_Use(phiStmt, as(var_rep, TACVariable), -1) :-
   PHILocation(block, stackIndex, phiStmt),
-  !lastFunctional.PHIVar_Pred(block, stackIndex, _, _),
-  lastFunctional.PostFunctionalBlockInputContents(block, stackIndex, var),
-  lastFunctional.FunctionArgument(_, _, var),
-  lastFunctional.Variable_String(var, var_rep).
+  !functional.PHIVar_Pred(block, stackIndex, _, _),
+  functional.PostFunctionalBlockInputContents(block, stackIndex, var),
+  functional.FunctionArgument(_, _, var),
+  functional.Variable_String(var, var_rep).
 
 // PHIS using the new relations
 TAC_Use(phiStmt, as(var_rep, TACVariable), -1) :-
   PHILocation(block, stackIndex, phiStmt),
-  lastFunctional.PHIVar_Pred(block, stackIndex, _, var),
+  functional.PHIVar_Pred(block, stackIndex, _, var),
   IRInFunction(block, fun),
-  lastFunctional.FunctionalStatement_Defines(defstmt, var, _),
+  functional.FunctionalStatement_Defines(defstmt, var, _),
   TAC_Block(defstmt, defBlock),
   IRInFunction(defBlock, fun),
-  lastFunctional.Variable_Block_String(var, defBlock, var_rep).
+  functional.Variable_Block_String(var, defBlock, var_rep).
 
 // Case 3.1: Phis using args
 TAC_Use(phiStmt, as(var_rep, TACVariable), -1) :-
   PHILocation(block, stackIndex, phiStmt),
-  lastFunctional.PHIVar_Pred(block, stackIndex, _, var),
-  lastFunctional.FunctionArgument(_, _, var),
-  lastFunctional.Variable_String(var, var_rep).
+  functional.PHIVar_Pred(block, stackIndex, _, var),
+  functional.FunctionArgument(_, _, var),
+  functional.Variable_String(var, var_rep).
 
 /**
   `var` is the operand of `phiStmt` flowing in from predecessor block `pred`.
@@ -291,38 +273,38 @@ TAC_Use(phiStmt, as(var_rep, TACVariable), -1) :-
 
 TAC_PhiOperand(phiStmt, as(var_rep, TACVariable), pred) :-
   PHILocation(block, stackIndex, phiStmt),
-  lastFunctional.PHIVar_Pred(block, stackIndex, pred, var),
+  functional.PHIVar_Pred(block, stackIndex, pred, var),
   IRInFunction(block, fun),
-  lastFunctional.FunctionalStatement_Defines(defstmt, var, _),
+  functional.FunctionalStatement_Defines(defstmt, var, _),
   TAC_Block(defstmt, defBlock),
   IRInFunction(defBlock, fun),
-  lastFunctional.Variable_Block_String(var, defBlock, var_rep).
+  functional.Variable_Block_String(var, defBlock, var_rep).
 
 TAC_PhiOperand(phiStmt, as(var_rep, TACVariable), pred) :-
   PHILocation(block, stackIndex, phiStmt),
-  lastFunctional.PHIVar_Pred(block, stackIndex, pred, var),
-  lastFunctional.FunctionArgument(_, _, var),
-  lastFunctional.Variable_String(var, var_rep).
+  functional.PHIVar_Pred(block, stackIndex, pred, var),
+  functional.FunctionArgument(_, _, var),
+  functional.Variable_String(var, var_rep).
 
 
 // Case 4: Uses polymorphic variable
 TAC_Use(stmt, as(phiStmt, TACVariable), n) :-
-  lastFunctional.FunctionalStatement_Uses_Local(stmt, stackIndex, n),
+  functional.FunctionalStatement_Uses_Local(stmt, stackIndex, n),
   CheckIsStackIndex(stackIndex),
   TAC_Block(stmt, block),
   PolymorphicStackIndex(block, stackIndex),
-  lastFunctional.PHIVarIntroductionPointUnfiltered(block, stackIndex, defBlock, defBlockIndex),
-  1 = count: lastFunctional.PHIVarIntroductionPointUnfiltered(block, stackIndex, _, _),
+  functional.PHIVarIntroductionPointUnfiltered(block, stackIndex, defBlock, defBlockIndex),
+  1 = count: functional.PHIVarIntroductionPointUnfiltered(block, stackIndex, _, _),
   PHILocation(defBlock, defBlockIndex, phiStmt).
 
 TAC_Use(stmt, as(var_id, TACVariable), n) :-
-  lastFunctional.FunctionalStatement_Uses_Local(stmt, stackIndex, n),
+  functional.FunctionalStatement_Uses_Local(stmt, stackIndex, n),
   CheckIsStackIndex(stackIndex),
   TAC_Block(stmt, block),
   PolymorphicStackIndex(block, stackIndex),
-  lastFunctional.PostFunctionalBlockInputContents(block, stackIndex, phiVar),
-  lastFunctional.PHIStmtAndVariable(_, _, _, var_id, phiVar),
-  1 != count: lastFunctional.PHIVarIntroductionPointUnfiltered(block, stackIndex, _, _).
+  functional.PostFunctionalBlockInputContents(block, stackIndex, phiVar),
+  functional.PHIStmtAndVariable(_, _, _, var_id, phiVar),
+  1 != count: functional.PHIVarIntroductionPointUnfiltered(block, stackIndex, _, _).
 
 
 TAC_Block(stmt, block) :-
@@ -340,16 +322,6 @@ TAC_Block(phiStmt, block) :-
 //TAC_Block(callStmt, block) :-
 //   BasicBlock_CALL(block, callStmt).
 
-.decl SimpleAssignment(irStmt: IRStatement, lvar: TACVariable, rvar: TACVariable)
-SimpleAssignment(irStmt, lVar, rVar):-
-  (TAC_Op(irStmt, "MOV"); TAC_Op(irStmt, "MOV2")),
-  TAC_Use(irStmt, rVar, 0),
-  TAC_Def(irStmt, lVar, 0).
-
-SimpleAssignment(irStmt, lVar, rVar):-
-  TAC_Op(irStmt, "MOV2"),
-  TAC_Use(irStmt, rVar, 1),
-  TAC_Def(irStmt, lVar, 1).
 
 /***********
  *  Function-discovery outputs to visualization scripts
@@ -385,15 +357,15 @@ IRDynamicPrivateCall(callerIRB, funcVar):-
 .output FormalArgs
 
 FormalArgs(func, as(var_rep, TACVariable), n) :-
-   lastFunctional.FunctionArgument(func, n, var),
-   lastFunctional.Variable_String(var, var_rep).
+   functional.FunctionArgument(func, n, var),
+   functional.Variable_String(var, var_rep).
 
 .decl ActualReturnArgs(caller:IRBlock, var_rep:symbol, n:number)
 .output ActualReturnArgs
 
 ActualReturnArgs(caller, var_rep, n) :-
-   lastFunctional.FunctionCallReturnArgument(caller, n, var),
-   lastFunctional.Variable_Block_String(var, caller, var_rep).
+   functional.FunctionCallReturnArgument(caller, n, var),
+   functional.Variable_Block_String(var, caller, var_rep).
 
 .output LocalBlockEdge
 .output IRFallthroughEdge
@@ -415,12 +387,12 @@ IRInFunctionFiltered(block, func):-
 .decl PRE_TAC_Statement_Next(stmt: Statement, next: Statement)
 
 PRE_TAC_Statement_Next(stmt, next) :-
-   lastLocal.Statement_Next(stmt, next).
+   postTrans.Statement_Next(stmt, next).
 
 PRE_TAC_Statement_Next(stmt, nextnext) :-
   PRE_TAC_Statement_Next(stmt, next),
   PRE_TAC_Statement_Next(next, nextnext),
-  lastLocal.TACNOP(next).
+  postTrans.TACNOP(next).
 
 
 /// WARNING: This only works intra-procedurally after the Functional IR conversion.
@@ -440,7 +412,7 @@ TAC_Statement_Next(irstmt, irnext) :-
 TAC_Block_Head(block, irstmt) :-
    TAC_Block(irstmt, block),
    Statement_IRStatement(stmt, _, irstmt),
-   lastLocal.IsBasicBlockHead(stmt).
+   postTrans.IsBasicBlockHead(stmt).
 
 // TODO: Account for cloning. Shouldn't matter as it's all low-level stuff
 .decl TAC_Statement_OriginalStatement(irstmt: IRStatement, stmt: Statement)
@@ -483,14 +455,14 @@ TAC_Statement_InlineInfo(irStmt, nil):-
 
 // unmodified statements
 TAC_OriginalStatement_Block(stmt, irblock) :-
-  lastLocal.Statement_Block(_, block),
+  postTrans.Statement_Block(_, block),
   preTrans.Statement_Block(stmt, block),
   Block_IRBlock(block, _, irblock).
 
 
 // tracks statements that have been placed into generated blocks
 TAC_OriginalStatement_Block(stmt, irblock) :-
-  lastLocal.Statement_Block(stmt, block),
+  postTrans.Statement_Block(stmt, block),
   !preTrans.Statement_Block(_, block),
   preTrans.Statement_Block(stmt, _),
   Block_IRBlock(block, _, irblock).
@@ -498,10 +470,10 @@ TAC_OriginalStatement_Block(stmt, irblock) :-
 // tracks deleted statements where their old block was also changed
 TAC_OriginalStatement_Block(stmt, irblock) :-
   preTrans.Statement_Block(stmt, block),
-  !lastLocal.Statement_Block(stmt, _),
-  !lastLocal.Statement_Block(_, block),
+  !postTrans.Statement_Block(stmt, _),
+  !postTrans.Statement_Block(_, block),
   preTrans.Statement_Block(otherStmt, block),
-  lastLocal.Statement_Block(otherStmt, genBlock),
+  postTrans.Statement_Block(otherStmt, genBlock),
   Block_IRBlock(genBlock, _, irblock).
 
 .decl TAC_Block_CodeChunkAccessed(irblock: IRBlock, chunk_id: Chunk)
