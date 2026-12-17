@@ -189,8 +189,20 @@ StorageVariable_IntermType(loc, $TightlyPackedVariable(cons, singleByte, singleB
   VariableUsedAs(var, "uint"),
   !Variable_Value(var, _).
 
+
+Mapping_KeyType(loc, cons, type):-
+  Mapping_PossibleKeyType(loc, cons, type).
+
+.decl Mapping_PossibleKeyType(loc: StorageLocation, cons: StorageConstruct, type: symbol) choice-domain(cons)
+DEBUG_OUTPUT(Mapping_PossibleKeyType)
+
+Mapping_PossibleKeyType($Storage(), $Mapping(parCons), type):-
+  StorageIndex_StorageConstruct($MappingAccessIndex(_ , keyVar), $Mapping(parCons)),
+  Var_Type(keyVar, type).
+
+
 .decl IsUint(storVar: StorageConstruct, uintVar: Variable)
-.output IsUint
+
 
 IsUint($TightlyPackedVariable(cons, byteLow, byteHigh), uintVar),
 StorageVariable_IntermType(loc, $TightlyPackedVariable(cons, byteLow, byteHigh), "uint160"):-
@@ -387,7 +399,6 @@ uint160flowAnalysis.TransferStmt(stmt):-
 uint160flowAnalysis.FlowsBase(from, to):-
   GlobalStructFlowsBase(from, to).
 
-.output uint256AliasFlowAnalysis.GlobalFlows
 
 .init uint256AliasFlowAnalysis = GlobalFlowAnalysis
 uint256AliasFlowAnalysis.InitialFlowVar(v) :- isVariable(v).

@@ -1,0 +1,95 @@
+#include "../clientlib/decompiler_imports.dl"
+#include "../clientlib/memory_modeling/memory_modeling.dl"
+#include "../clientlib/storage_modeling/storage_modeling.dl"
+
+
+/**
+  Storage Variable Declarations as output in the "storage" field of the storage-layout json
+*/
+.decl StorageDecls(astId: number, contract: symbol, label: symbol, offset: number, slot: symbol, type: symbol)
+.output StorageDecls(IO=jsonfile, format=object)
+
+StorageDecls(1234, "decompiled.sol", MERGED_STORAGE_VAR(val, startByte, endByte), startByte, @hex_to_decimal_str(val), cat("t_", type)):-
+  StorageVariable_Type($Storage(), $TightlyPackedVariable($Constant(val), startByte, endByte), type).
+
+StorageDecls(1234, "decompiled.sol", SIMPLE_STORAGE_VAR(val), 0, @hex_to_decimal_str(val), cat("t_", type)):-
+  ProcessedStorageVariable($Storage(), $Variable($Constant(val)), $Variable($Constant(val))),
+  StorageVariable_Type($Storage(), $Variable($Constant(val)), type).
+
+StorageDecls(1234, "decompiled.sol", cat("array", val), 0, @hex_to_decimal_str(val), cat("t_", type)):-
+  DataStructure_Type($Storage(), $Array($Constant(val)), type).
+
+StorageDecls(1234, "decompiled.sol", cat("mapping", val), 0, @hex_to_decimal_str(val), cat("t_", type)):-
+  DataStructure_Type($Storage(), $Mapping($Constant(val)), type).
+
+StorageDecls(1234, "decompiled.sol", cat("array", val), 0, @hex_to_decimal_str(val), cat("t_", type)):-
+  DataStructure_Type($Storage(), $StaticArray($Constant(val), arraySize), type), arraySize=arraySize.
+
+
+.type TypeInfo = [kind: symbol, encoding: symbol, label: symbol, numberOfBytes: symbol, base: symbol, key: symbol, value: symbol]
+.decl UsedType(typeId: symbol, typeInfo: TypeInfo)
+.output UsedType(IO=jsonfile, format=object)
+
+UsedType(cat("t_", type), ["value", "inplace", type, to_string(width), "None", "None", "None"]):-
+  (StorageVariableType(_, type); StorageVariable_Type(_, _, type); DataStructure_Type(_, _, type); Mapping_KeyType(_, _, type)),
+  Type_Width(type, width).
+
+UsedType("t_uint256", ["value", "inplace", "uint256", "32", "None", "None", "None"]).
+
+UsedType(cat("t_", structId), ["struct", "inplace", structId, to_string(32*elemNum), "None", "None", "None"]):-
+  DataStructureValueIsStruct($Storage(), _, structId, elemNum).
+
+UsedType(cat("t_", type), ["mapping", "mapping", type, "32", "None", cat("t_", keyType), cat("t_", valueType)]):-
+  DataStructure_Type($Storage(), $Mapping(parCons), type),
+  Mapping_KeyType($Storage(), $Mapping(parCons), keyType),
+  DataStructure_ValueOrElementType($Storage(), $Mapping(parCons), valueType).
+
+UsedType(cat("t_", type), ["mapping", "mapping", type, "32", "None", "t_uint256", cat("t_", valueType)]):-
+  DataStructure_Type($Storage(), $Mapping(parCons), type),
+  !Mapping_KeyType($Storage(), $Mapping(parCons), _),
+  DataStructure_ValueOrElementType($Storage(), $Mapping(parCons), valueType).
+
+UsedType(cat("t_", type), ["dynamic_array", "dynamic_array", type, "32", cat("t_", valueType), "None", "None"]):-
+  DataStructure_Type($Storage(), $Array(parCons), type),
+  DataStructure_ValueOrElementType($Storage(), $Array(parCons), valueType),
+  !BytesOrStringLengthV2($Storage(), $Array(parCons), _).
+
+UsedType("t_string", ["bytes", "bytes", "string", "32", "None", "None", "None"]):-
+  BytesOrStringLengthV2($Storage(), _, _).
+
+UsedType(cat("t_", type), ["static_array", "inplace", type, to_string(arraySize*32), cat("t_", valueType), "None", "None"]):-
+  DataStructure_Type($Storage(), $StaticArray(parCons, arraySize), type),
+  DataStructure_ValueOrElementType($Storage(), $StaticArray(parCons, arraySize), valueType),
+  !IsPackedArray($Storage(), $StaticArray(parCons, arraySize), _).
+
+UsedType(cat("t_", type), ["static_array", "inplace", type, to_string(((arraySize*baseWidth + 31) / 32)* 32), cat("t_", valueType), "None", "None"]):-
+  DataStructure_Type($Storage(), $StaticArray(parCons, arraySize), type),
+  DataStructure_ValueOrElementType($Storage(), $StaticArray(parCons, arraySize), valueType),
+  IsPackedArray($Storage(), $StaticArray(parCons, arraySize), baseWidth).
+
+
+/**
+  Information to recover the members field of a struct type declaration
+*/
+.decl StructFieldTypeInfo(structId: symbol, astId: number, contract: symbol, label: symbol, offset: number, slot: symbol, type: symbol)
+.output StructFieldTypeInfo(IO=jsonfile, format=object)
+StructFieldTypeInfo(cat("t_", structId), 1234, "decompiled.sol",
+                              SIMPLE_FIELD(offset), 0, to_string(offset), cat("t_", type)):-
+  DataStructureValueIsStruct($Storage(), cons, structId, _),
+  StorageConstruct_ParentAndOffset(childCons, cons, offset),
+  ProcessedStorageVariable($Storage(), childCons, childCons),
+  StorageVariable_Type($Storage(), childCons, type).
+
+StructFieldTypeInfo(cat("t_", structId), 1234, "decompiled.sol",
+                              PACKED_FIELD(offset, startByte, endByte), startByte, to_string(offset), cat("t_", type)):-
+  DataStructureValueIsStruct($Storage(), cons, structId, _),
+  StorageConstruct_ParentAndOffset($Variable(varCons), cons, offset),
+  ProcessedStorageVariable($Storage(), $Variable(varCons), $TightlyPackedVariable(varCons, startByte, endByte)),
+  StorageVariable_Type($Storage(), $TightlyPackedVariable(varCons, startByte, endByte), type).
+
+
+StructFieldTypeInfo(cat("t_", structId), 1234, "decompiled.sol",
+                              SIMPLE_FIELD(offset), 0, to_string(offset), cat("t_", type)):-
+  DataStructureValueIsStruct($Storage(), cons, structId, _),
+  StorageConstruct_ParentAndOffset(childCons, cons, offset),
+  DataStructure_Type($Storage(), childCons, type).

@@ -1,0 +1,366 @@
+
+.type TypeList = [type: TypeNew, rest: TypeList]
+
+.type TypeNew = ValueType {type: Type} |
+                ArrayType {element: TypeNew} |
+                Struct {elements: TypeList}
+
+
+.decl RevertCastToType(originVar: Variable, checkBlock: Block, type: Type)
+DEBUG_OUTPUT(RevertCastToType)
+
+.decl VarEqualToCastedTo(originVar: Variable, eqRes: Variable, type: Type)
+DEBUG_OUTPUT(VarEqualToCastedTo)
+
+.decl VarNotEqualToCastedTo(originVar: Variable, notEqRes: Variable, type: Type)
+DEBUG_OUTPUT(VarNotEqualToCastedTo)
+
+.decl CastToType(castStmt: Statement, originVar: Variable, castedVar: Variable, type: Type)
+DEBUG_OUTPUT(CastToType)
+
+CastToType(castStmt, originVar, castedVar, cat("uint", to_string(width*8))):-
+  LowBytesMaskOp(originVar, castedVar, width),
+  Statement_Defines(castStmt, castedVar, 0),
+  width != 20,
+  !SignedIntCast(originVar, castedVar, width),
+  !BooleanCast(originVar, castedVar).
+
+CastToType(castStmt, originVar, castedVar, "address"):-
+  LowBytesMaskOp(originVar, castedVar, 20),
+  Statement_Defines(castStmt, castedVar, 0),
+  !SignedIntCast(originVar, castedVar, 20).
+
+CastToType(castStmt, originVar, castedVar, cat("int", to_string(width*8))):-
+  SignedIntCast(originVar, castedVar, width),
+  Statement_Defines(castStmt, castedVar, 0).
+
+CastToType(castStmt, originVar, castedVar, "bool"):-
+  BooleanCast(originVar, castedVar),
+  Statement_Defines(castStmt, castedVar, 0).
+
+CastToType(castStmt, originVar, castedVar, cat("bytes", to_string(width))):-
+  HighBytesMaskOp(originVar, castedVar, width),
+  Statement_Defines(castStmt, castedVar, 0).
+
+CastToType(callStmt, actualArg, actualRet, type):-
+  CallGraphEdge(callBlock, function),
+  Block_Tail(callBlock, callStmt),
+  FormalArgs(function, formalArg, argPos),
+  CastToType(_, formalArg, formalRet, type),
+  FormalReturnArgs(function, formalRet, retPos),
+  ActualArgs(callBlock, actualArg, argPos),
+  ActualReturnArgs(callBlock, actualRet, retPos).
+
+VarEqualToCastedTo(originVar, eqRes, type):-
+  CastToType(_, originVar, castedVar, type),
+  EQ(_, originVar, castedVar, eqRes).
+
+// No-op but produced in unoptimized 0.8 code
+VarEqualToCastedTo(originVar, eqRes, "uint256"):-
+  EQ(_, originVar, originVar, eqRes).
+
+VarNotEqualToCastedTo(originVar, notEqRes, type):-
+  CastToType(_, originVar, castedVar, type),
+  SUB(_, originVar, castedVar, notEqRes).
+
+VarEqualToCastedTo(originVar, eqRes, type):-
+  VarNotEqualToCastedTo(originVar, notEqRes, type),
+  ISZERO(_, notEqRes, eqRes).
+
+VarNotEqualToCastedTo(originVar, notEqRes, type):-
+  VarEqualToCastedTo(originVar, eqRes, type),
+  ISZERO(_, eqRes, notEqRes).
+
+RevertCastToType(originVar, checkBlock, type):-
+  VarNotEqualToCastedTo(originVar, notEqRes, type),
+  JUMPI(jumpi, _, notEqRes),
+  Statement_Block(jumpi, checkBlock),
+  LocalBlockEdge(checkBlock, revertBlock),
+  ThrowBlock(revertBlock),
+  !FallthroughEdge(checkBlock, revertBlock).
+
+RevertCastToType(originVar, checkBlock, type):-
+  VarEqualToCastedTo(originVar, notEqRes, type),
+  JUMPI(jumpi, _, notEqRes),
+  Statement_Block(jumpi, checkBlock),
+  FallthroughEdge(checkBlock, revertBlock),
+  ThrowBlock(revertBlock).
+
+// This rule can be made more precise by ensuring
+RevertCastToType(actual, callerBlock, type):-
+  RevertCastToType(formal, _, type),
+  FormalArgs(function, formal, i),
+  CallGraphEdge(callerBlock, function),
+  ActualArgs(callerBlock, actual, i).
+
+
+.decl HighLevelVariable(var: Variable)
+DEBUG_OUTPUT(HighLevelVariable)
+
+.decl HighLevelVariable_Type(var: Variable, type: Type)
+DEBUG_OUTPUT(HighLevelVariable_Type)
+
+HighLevelVariable(var):-
+  PublicFunctionArg(_, var, _).
+
+HighLevelVariable(var):-
+  FormalArgs(_, var, _).
+
+HighLevelVariable(var):-
+  ExternalCall_ActualReturn(_, var, _).
+
+// TempStmt(tail),
+HighLevelVariable_Type(var, type):-
+  HighLevelVariable(var),
+  RevertCastToType(var, _, type).
+
+HighLevelVariable_Type(var, "uint256"):-
+  HighLevelVariable(var),
+  !RevertCastToType(var, _, _),
+  !CastToType(_, var, _, _),
+  !Array_ElementType(var, _).
+
+// Variable is of a type if every time it's used it's a cast to the same type
+HighLevelVariable_Type(var, type):-
+  HighLevelVariable(var),
+  CastToType(_, var, _, type),
+  uses = count : Statement_Uses(_, var, _),
+  uses1 = count : CastToType(_, var, _, type),
+  uses = uses1.
+
+HighLevelVariable_Type(array, cat(type, "[]")):-
+  HighLevelVariable(array),
+  Array_ElementLength(array, "0x20"),
+  Array_ElementType(array, type).
+
+HighLevelVariable_Type(array, "bytes"):-
+  HighLevelVariable(array),
+  Array_ElementLength(array, "0x1").
+
+HighLevelVariable_Type(struct, cat(cat("struct(", to_string(width)), ")")):-
+  HighLevelVariable(struct),
+  Struct_WordWidth(struct, width).
+
+// .decl Analytics_PossibleTypeError(var: Variable, info: symbol)
+// .output Analytics_PossibleTypeError
+
+// Analytics_PossibleTypeError(var, "used in path not covered by revertcast"):-
+//   HighLevelVariable(var),
+//   RevertCastToType(var, checkBlock, _),
+//   Statement_Uses(stmt, var, _),
+//   Statement_Block(stmt, useBlock),
+//   !Statement_Opcode(stmt, "PHI"),
+//   !Dominates(checkBlock, useBlock),
+//   !PostDominates(checkBlock, useBlock).
+
+// .decl Analytics_MissingType(var: Variable)
+// .output Analytics_MissingType
+
+// Analytics_MissingType(var):-
+//   HighLevelVariable(var),
+//   !HighLevelVariable_Type(var, _).
+
+/**
+  Unused right now.
+*/
+.decl ExtVar_Type(addrVar: Variable, type: Type)
+DEBUG_OUTPUT(ExtVar_Type)
+
+ExtVar_Type(addr, "address"):-
+  CALLER(_, addr);
+  ORIGIN(_, addr);
+  ADDRESS(_, addr).
+
+// Var_Type(addr, "address"):-
+//   CALL(_, _, addr, _, _, _, _, _, _);
+//   STATICCALL(_, _, addr, _, _, _, _, _);
+//   DELEGATECALL(_, _, addr, _, _, _, _, _);
+//   SELFDESTRUCT(_, addr);
+//   EXTCODECOPY(_, addr, _, _, _);
+//   EXTCODESIZE(_, addr, _);
+//   EXTCODEHASH(_, addr, _);
+//   BALANCE(_, addr, _).
+
+// ExtVar_Type(var, "bool"):-
+//   OR(_, _, _, var);
+//   AND(_, _, _, var);
+//   ISZERO(_, _, var).
+
+ExtVar_Type(var, "uint256"):-
+  GAS(_, var);
+  CALLVALUE(_, var);
+  TIMESTAMP(_, var);
+  DIFFICULTY(_, var);
+  NUMBER(_, var);
+  BALANCE(_, _, var).
+
+ExtVar_Type(var, "bytes32"):-
+  BLOCKHASH(_, _, var);
+  EXTCODEHASH(_, _, var).
+
+.decl Var_Type(addrVar: Variable, type: Type)
+DEBUG_OUTPUT(Var_Type)
+
+Var_Type(var, type):-
+  ExtVar_Type(var, type).
+
+Var_Type(var, type):-
+  CastToType(_, _, var, type).
+
+// Can check all uses here
+Var_Type(var, type):-
+  RevertCastToType(var, _, type).
+
+/**
+  Array inferences
+*/
+
+.decl Array_ElementType(array: ArrayVariable, type: Type)
+DEBUG_OUTPUT(Array_ElementType)
+
+Array_ElementType(memArrayTo, type),
+Array_ElementType(array, type):-
+  IsCallDataArrayVar(array),
+  ArrayCopy(loop, array, memArrayTo),
+  StatementInStructuredLoop(load, loop),
+  CALLDATALOAD(load, _, elementVar),
+  RevertCastToType(elementVar, _, type).
+
+Array_ElementType(memArrayTo, type),
+Array_ElementType(array, type):-
+  VarIsArray(_, array),
+  ArrayCopy(loop, array, memArrayTo),
+  StatementInStructuredLoop(load, loop),
+  MLOAD(load, _, elementVar),
+  RevertCastToType(elementVar, _, type).
+
+Array_ElementType(array, type),
+Array_ElementType(memArrayTo, type):-
+  VarIsArray(_, array),
+  ArrayCopy(loop, array, memArrayTo),
+  StatementInStructuredLoop(load, loop),
+  MLOAD(load, _, elementVar),
+  CastToType(_, elementVar, castedVar, type),
+  MSTORE(store, _, castedVar),
+  StatementInStructuredLoop(store, loop).
+
+Array_ElementType(array, "bytes"):-
+  Array_ElementLength(arrayVar, "0x1"),
+  VarIsArray(arrayVar, array).
+
+Array_ElementType(as(array, ArrayVariable), "bytes"):-
+  Array_ElementLength(array, "0x1"),
+  IsCallDataArrayVar(array).
+
+
+// Array_ElementType(as(formal, ArrayVariable), elementType):-
+//   ArrayActualArg(caller, function, pos, kind),
+//   (kind = "Regular" ; kind = "CallData"),
+//   ActualArgs(caller, actual, pos),
+//   Array_ElementType(as(actual, ArrayVariable), elementType),
+//   FormalArgs(function, formal, pos).
+
+// Array_ElementType(as(actual, ArrayVariable), elementType):-
+//   ArrayFormalRet(fun, index, kind),
+//   (kind = "Regular" ; kind = "CallData"),
+//   FormalReturnArgs(fun, formalRet, index),
+//   Array_ElementType(as(formalRet, ArrayVariable), elementType),
+//   ActualReturnArgs(_, actual, index).
+
+
+.decl Mapping_IndexType(loc: StorageLocation, mapCons: StorageConstruct, type: Type)
+DEBUG_OUTPUT(Mapping_IndexType)
+
+.decl MappingIndexUsedAs(loc: StorageLocation, mapIndex: StorageIndex, type: Type)
+DEBUG_OUTPUT(MappingIndexUsedAs)
+
+Mapping_IndexType(loc, mapCons, type):-
+  StorageIndex_StorageConstruct(index, mapCons),
+  MappingIndexUsedAs(loc, index, type),
+  uses = count : StorageIndex_StorageConstruct(_, mapCons),
+  uses = count : {StorageIndex_StorageConstruct(someIndex, mapCons), MappingIndexUsedAs(loc, someIndex, type)}.
+
+MappingIndexUsedAs(loc, $MappingAccessIndex(parentIndex, indexVar), type):-
+  ActualStorageIndex(loc, $MappingAccessIndex(parentIndex, indexVar)),
+  CastToType(_, _, indexVar, type).
+
+MappingIndexUsedAs(loc, $MappingAccessIndex(parentIndex, indexVar), type):-
+  ActualStorageIndex(loc, $MappingAccessIndex(parentIndex, indexVar)),
+  RevertCastToType(indexVar, _, type).
+
+// .decl DataStructureVar_Type(varConstruct: StorageConstruct, type: Type)
+
+// DataStructureVar_Type(varConstruct, type)
+
+
+.decl VarHasType(ctx: clientCtx.ClientContext, var: Variable, type: Type)
+DEBUG_OUTPUT(VarHasType)
+
+VarHasType(ctx, var, type):-
+  clientCtx.ReachableClientContext(ctx, fun),
+  Variable_Function(var, fun),
+  Var_Type(var, type).
+
+VarHasType(newCtx, formal, type):-
+  clientCtx.MergeClientContext(callerCtx, caller, newCtx),
+  VarHasType(callerCtx, actual, type),
+  ActualArgs(caller, actual, pos),
+  CallGraphEdge(caller, function),
+  FormalArgs(function, formal, pos).
+
+VarHasType(callerCtx, actual, type):-
+  clientCtx.MergeClientContext(callerCtx, caller, calleeCtx),
+  CallGraphEdge(caller, function),
+  FormalReturnArgs(function, formal, index),
+  VarHasType(calleeCtx, formal, type),
+  ActualReturnArgs(caller, actual, index).
+
+.decl ArrayHasElementType(heapCtx: clientCtx.ClientContext, arrayId: ArrayVariable, type: Type)
+DEBUG_OUTPUT(ArrayHasElementType)
+
+// .decl VarPointsToArray(ctx: ClientContext, var: Variable, heapCtx: ClientContext, arrayId: ArrayVariable)
+// DEBUG_OUTPUT(VarPointsToArray)
+
+// VarPointsToArray(ctx, arrayVar, ctx, arrayId):-
+//   ReachableClientContext(ctx, fun),
+//   Variable_Function(arrayVar, fun),
+//   VarIsArray(arrayVar, arrayId),
+//   ArrayAllocation(arrayId, _, _).
+
+// VarPointsToArray(newCtx, formal, heapCtx, arrayId):-
+//   MergeClientContext(callerCtx, caller, newCtx),
+//   VarPointsToArray(callerCtx, actual, heapCtx, arrayId),
+//   ActualArgs(caller, actual, pos),
+//   CallGraphEdge(caller, function),
+//   FormalArgs(function, formal, pos).
+
+// VarPointsToArray(callerCtx, actual, heapCtx, arrayId):-
+//   MergeClientContext(callerCtx, caller, calleeCtx),
+//   CallGraphEdge(caller, function),
+//   FormalReturnArgs(function, formal, index),
+//   VarPointsToArray(calleeCtx, formal, heapCtx, arrayId),
+//   ActualReturnArgs(caller, actual, index).
+
+
+ArrayHasElementType(heapCtx, arrayId, type):-
+  VarPointsToArray(_, arrayVar, heapCtx, arrayId),
+  VarIsArray(arrayVar, array),
+  Array_ElementType(array, type).
+
+// ArrayHasElementType(heapCtx, arrayId, type):-
+//   IsCallDataArrayVar(array),
+//   ArrayCopy(loop, array, memArrayTo),
+//   VarPointsToArray(_, memArrayTo, heapCtx, arrayId),
+//   StatementInStructuredLoop(load, loop),
+//   CALLDATALOAD(load, _, elementVar),
+//   RevertCastToType(elementVar, _, type).
+
+// Array_ElementType(memArrayTo, type):-
+//   VarIsArray(_, array),
+//   ArrayCopy(loop, array, memArrayTo),
+//   StatementInStructuredLoop(load, loop),
+//   MLOAD(load, _, elementVar),
+//   CastToType(_, elementVar, castedVar, type),
+//   MSTORE(store, _, castedVar),
+//   StatementInStructuredLoop(store, loop).
+
